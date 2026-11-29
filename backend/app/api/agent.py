@@ -497,6 +497,11 @@ async def create_report(
                 "would not compare"
             ),
         )
+    if not body.comparable:
+        doc.comparable = False
+        for reason in body.comparison_reasons:
+            if reason not in doc.reasons:
+                doc.reasons.append(reason)
     bad_blocks = report_blocks.problems(body.markdown, doc)
     if bad_blocks:
         raise _error(

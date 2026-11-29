@@ -657,6 +657,24 @@ async def test_a_saved_report_freezes_the_comparison_and_serves_its_assets(stack
     assert missing.status_code == 404
 
 
+async def test_a_writer_can_record_an_additional_comparability_check(stack):
+    http, factory = stack
+    ids = await _seed_five(factory)
+    reason = {"code": "protocol_differs", "run_id": ids["C"], "field": "revision"}
+    body = {
+        "title": "Diagnostic", "baseline_run_id": ids["A"], "attempt_run_ids": [ids["C"]],
+        "markdown": "Diagnostic comparison", "comparable": False, "comparison_reasons": [reason],
+    }
+    dry = await http.post("/api/agent/v1/reports?dry_run=true", json=body)
+    assert dry.status_code == 200 and dry.json()["comparable"] is False
+    saved = await http.post("/api/agent/v1/reports", json=body)
+    assert saved.status_code == 201, saved.text
+    report = (await http.get(f"/api/agent/v1/reports/{saved.json()['id']}")).json()
+    assert report["comparable"] is False
+    assert report["comparison"]["comparable"] is False
+    assert [r["code"] for r in report["comparison"]["reasons"]] == ["protocol_differs"]
+
+
 async def test_a_report_over_incomparable_runs_must_say_so(stack):
     http, factory = stack
     ids = await _seed_five(factory)
