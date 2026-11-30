@@ -106,9 +106,6 @@
 .ar .ar-table-scenarios th:nth-child(2) { width: 20%; }
 .ar .ar-table-scenarios th:nth-child(3) { width: 56%; }
 
-/* markdown tables the agent wrote itself */
-.ar > table { border: 1px solid var(--ar-border); border-radius: 10px; display: block; overflow-x: auto; }
-
 /* captions: numbered by the renderer — under a figure, over a results table */
 .ar .ar-caption { margin: 0.4em 0 1.4em; font-size: 14px; line-height: 1.65; color: var(--ar-text); }
 .ar .ar-block > .ar-caption:first-child { margin: 1.2em 0 0.4em; }

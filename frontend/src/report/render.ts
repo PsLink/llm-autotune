@@ -75,6 +75,11 @@ function parseParams(body: string): Record<string, string> {
 function markdownIt(resolveAsset: (name: string) => string): MarkdownIt {
   registerLanguages()
   const md = new MarkdownIt({ html: false, linkify: true, typographer: false })
+  // Keep the table in its native layout and put scrolling on the wrapper.
+  md.renderer.rules.table_open = (tokens, idx, options, _env, self) =>
+    '<div class="ar-table-wrap">' + self.renderToken(tokens, idx, options)
+  md.renderer.rules.table_close = (tokens, idx, options, _env, self) =>
+    self.renderToken(tokens, idx, options) + '</div>\n'
   md.renderer.rules.fence = (tokens, idx) => {
     const token = tokens[idx]
     const info = token.info.trim().split(/\s+/)[0] ?? ''
