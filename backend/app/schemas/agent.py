@@ -458,6 +458,7 @@ class ReportCreate(BaseModel):
     baseline_run_id: int
     attempt_run_ids: list[int] = Field(min_length=1)
     comparable: bool = True
+    comparison_reasons: list[NotComparableReason] = Field(default_factory=list)
     markdown: str = Field(min_length=1)
     assets: list[ReportAssetIn] = Field(default_factory=list)
     generator: dict[str, Any] = Field(default_factory=dict)
