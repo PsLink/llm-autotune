@@ -11,6 +11,7 @@ import json
 from itertools import count
 
 import httpx
+import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -655,6 +656,23 @@ async def test_a_saved_report_freezes_the_comparison_and_serves_its_assets(stack
     assert asset.content.startswith(b"\x89PNG")
     missing = await http.get(f"/api/agent/v1/reports/{saved['id']}/assets/nope.png")
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("comparison_flag", [{}, {"comparable": True}], ids=["default", "explicit"])
+async def test_a_comparable_report_cannot_include_comparison_reasons(stack, comparison_flag):
+    http, factory = stack
+    ids = await _seed_five(factory)
+    body = {
+        "title": "Diagnostic", "baseline_run_id": ids["A"], "attempt_run_ids": [ids["C"]],
+        "markdown": "Diagnostic comparison", **comparison_flag,
+        "comparison_reasons": [{"code": "protocol_differs", "run_id": ids["C"]}],
+    }
+    refused = await http.post("/api/agent/v1/reports", json=body)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["error"] == "unexpected_comparison_reasons"
+    dry = await http.post("/api/agent/v1/reports?dry_run=true", json=body)
+    assert dry.status_code == 422, dry.text
+    assert (await http.get("/api/agent/v1/reports")).json() == []
 
 
 async def test_a_writer_can_record_an_additional_comparability_check(stack):

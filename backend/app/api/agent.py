@@ -459,6 +459,11 @@ async def create_report(
     Its chart/table/command blocks must all resolve against that comparison
     (`GET /report-blocks` lists them); `dry_run=true` runs every check and
     saves nothing."""
+    if body.comparable and body.comparison_reasons:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "unexpected_comparison_reasons",
+            detail="comparison_reasons requires comparable=false",
+        )
     total = 0
     assets: list[dict[str, Any]] = []
     names: set[str] = set()
