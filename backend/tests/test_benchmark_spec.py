@@ -400,14 +400,14 @@ def test_steady_state_only_is_its_own_benchmark_reaches_the_module_and_is_closed
         bs.Workload(kind="sweep", steady_state_only=True)
 
 
-async def test_bfcl_campaign_and_verification_default_to_total_tpm(client):
+async def test_bfcl_campaign_and_verification_default_to_total_tpm_per_gpu(client):
     response = await client.post("/api/campaigns", json=_body(
         benchmark_spec={"kind": "bfcl"}, verify_benchmark_spec={"kind": "bfcl"},
         verify_top_k=2))
     assert response.status_code == 200, response.text
     out = response.json()
-    assert out["objective"]["target_metric"] == "bfcl_v4.total_tpm"
-    assert out["verify_objective"]["target_metric"] == "bfcl_v4.total_tpm"
+    assert out["objective"]["target_metric"] == "bfcl_v4/total_tpm_per_gpu"
+    assert out["verify_objective"]["target_metric"] == "bfcl_v4/total_tpm_per_gpu"
     assert out["dataset_profile"] == ""
     for spec in client.made:
         assert "total_tpm" in bs.document(spec)["modules"][0]["params"]["required_metrics"]

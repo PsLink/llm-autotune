@@ -593,7 +593,8 @@ def finalized_comparison(
 ) -> ComparisonDocument:
     """The comparison used by API clients, saved reports, and catalog exports."""
     doc = build_comparison(
-        baseline, attempts, reasons=comparability(baseline, attempts), series_metrics=series_metrics,
+        baseline, attempts, reasons=comparability(baseline, attempts),
+        series_metrics=series_metrics,
     )
     hooks = [plugin.finalize_comparison for plugin in plugins.enabled()
              if plugin.finalize_comparison is not None]

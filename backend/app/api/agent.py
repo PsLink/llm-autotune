@@ -334,7 +334,9 @@ async def _load_comparison(
     base = await _bundle_or_404(session, base_id)
     others = [await _bundle_or_404(session, rid) for rid in attempt_ids]
     metrics = tuple(m.strip() for m in series_metrics.split(",") if m.strip())
-    doc = cmp.finalized_comparison(base, others, series_metrics=metrics or cmp.DEFAULT_SERIES_METRICS)
+    doc = cmp.finalized_comparison(
+        base, others, series_metrics=metrics or cmp.DEFAULT_SERIES_METRICS,
+    )
     if not doc.comparable and not force:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "not_comparable",

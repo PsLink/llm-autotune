@@ -491,7 +491,9 @@ async def _export(
         )
         report_source = f"saved:{body.report_id}"
     elif with_report:
-        report_path, report_html, report_source = await _saved_report(session, sources, name, digest)
+        report_path, report_html, report_source = await _saved_report(
+            session, sources, name, digest,
+        )
     opts = CatalogOptions(
         name=name,
         served_name=body.served_name.strip(),

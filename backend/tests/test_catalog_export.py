@@ -895,7 +895,8 @@ async def test_incomparable_catalog_export_omits_all_gains(stack, monkeypatch, s
     await _seed(factory)
     async with factory() as session:
         for rid, tpm, accuracy in ((101, 10000, 0.8), (102, 12000, 0.7)):
-            result = (await session.execute(select(Result).where(Result.run_id == rid))).scalar_one()
+            rows = await session.scalars(select(Result).where(Result.run_id == rid))
+            result = rows.one()
             result.raw = {"runs": [{
                 "module_name": "bfcl_v4", "status": "done", "passed": True,
                 "params_json": {"concurrency": 2},
@@ -962,7 +963,8 @@ async def test_bfcl_catalog_uses_current_points_and_only_attaches_matching_repor
         campaign = await session.get(Campaign, 9)
         campaign.objective = {"target_metric": metric}
         for rid, top, accuracy, fallback in ((101, 10000, 0.9, 9000), (102, 12000, 0.7, 8000)):
-            result = (await session.execute(select(Result).where(Result.run_id == rid))).scalar_one()
+            rows = await session.scalars(select(Result).where(Result.run_id == rid))
+            result = rows.one()
             result.raw = {"runs": [{
                 "module_name": "bfcl_v4", "status": "done", "passed": True,
                 "params_json": {"concurrency_grid": [2, 4]},

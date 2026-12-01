@@ -59,7 +59,7 @@ def test_each_builtin_objective_fits_one_kind_of_benchmark():
     sweep = {m["module_name"] for m in load_template(DEFAULT_SCREEN_TEMPLATE)["modules"]}
     for spec in bootstrap.BUILTIN_OBJECTIVES:
         metrics = [spec["target_metric"], *(r["metric"] for r in spec["redlines"])]
-        used = {m.split(".")[0] for m in metrics}
+        used = {m.replace("/", ".").split(".", 1)[0] for m in metrics}
         assert used <= sweep or used in ({replay_module()}, {"bfcl_v4"}), spec["name"]
 
 

@@ -4,7 +4,7 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
 
 默认安装脚本固定的 LLMBench v0.3.0 尚未包含 BFCL。使用 BFCL 时，API 和 worker 均需部署包含该模块的 LLMBench 镜像。
 
-在新建调优任务的负载选择中选 **BFCL V4**。选择固定题集、每类题数、题目并发、超时、重试和遥测覆盖率要求。独立 BFCL 默认按 `bfcl_v4.total_tpm`（输入加输出的总 TPM）最大化排名，生成的 benchmark 会自动将 `total_tpm` 加入必报指标；缺失 token usage 时 LLMBench 会指出缺失的指标。也提供 BFCL accuracy 内置目标；生产调优应为准确率配置经过校准的红线。
+在新建调优任务的负载选择中选 **BFCL V4**。选择固定题集、每类题数、题目并发、超时、重试和遥测覆盖率要求。独立 BFCL 默认按 `bfcl_v4/total_tpm_per_gpu`（输入加输出的总 TPM 除以实际 GPU 数）从高到低排名，生成的 benchmark 会自动将 `total_tpm` 加入必报指标；缺失 token usage 时 LLMBench 会指出缺失的指标。也提供 BFCL accuracy 内置目标；生产调优应为准确率配置经过校准的红线。
 
 如需保留原来的性能负载，在质量检测中选择 **BFCL V4**。默认只测生产配置和入围候选，也可选择每轮测量。质量底线使用 `bfcl_v4/accuracy[overall]`，例如允许比生产低 5 个百分点时，保存的红线为：
 
@@ -37,14 +37,14 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
     }
   },
   "objective": {
-    "target_metric": "bfcl_v4.total_tpm",
+    "target_metric": "bfcl_v4/total_tpm_per_gpu",
     "direction": "maximize",
     "redlines": [{"metric": "bfcl_v4/accuracy[overall]", "op": ">=", "value": 0.8}]
   }
 }
 ```
 
-`0.8` 只是准确率底线示例，应根据生产端点校准。附加质量检测时，将相同 BFCL 参数放在 `benchmark_spec.bfcl_quality` 下，主负载仍使用 `kind: sweep` 或 `kind: replay`。验证阶段对应 `verify_benchmark_spec`，独立 BFCL 验证未指定排名指标时也默认按总 TPM 排名。
+`0.8` 只是准确率底线示例，应根据生产端点校准。附加质量检测时，将相同 BFCL 参数放在 `benchmark_spec.bfcl_quality` 下，主负载仍使用 `kind: sweep` 或 `kind: replay`。验证阶段对应 `verify_benchmark_spec`，独立 BFCL 验证未指定排名指标时也默认按每卡总 TPM 排名。
 
 已有 benchmark 仍可以直接填写 slug。管理员可通过 `POST /api/benchmarks/ensure` 创建和锁定模板 `autotune-bfcl-v4-tool-use-v1` 或 `autotune-bfcl-v4-multi-turn-long-context-v1`。自动生成的 benchmark 使用包含 BFCL 参数的哈希 slug；原有未包含 BFCL 的配置保持原来的 slug。
 
