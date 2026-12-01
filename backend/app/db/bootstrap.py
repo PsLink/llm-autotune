@@ -32,6 +32,7 @@ from app import plugins
 from app.core.config import get_settings
 from app.db import models  # noqa: F401  — register every table on Base.metadata
 from app.db.base import Base
+from app.evaluation.benchmark_spec import BFCL_DEFAULT_TARGET
 from app.metrics_catalog import REPLAY
 
 logger = logging.getLogger("bootstrap")
@@ -124,9 +125,14 @@ BUILTIN_OBJECTIVES = [
         ],
     },
     {
+        "name": "BFCL total TPM per GPU",
+        "description": "Default BFCL ranking. Total input and output tokens per minute per GPU.",
+        "target_metric": BFCL_DEFAULT_TARGET,
+        "direction": "maximize", "redlines": [],
+    },
+    {
         "name": "BFCL total TPM",
-        "description": "Default BFCL ranking. Total input and output tokens per minute "
-                       "for the whole deployment.",
+        "description": "Total input and output tokens per minute for the whole deployment.",
         "target_metric": "bfcl_v4.total_tpm",
         "direction": "maximize", "redlines": [],
     },

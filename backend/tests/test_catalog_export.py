@@ -883,6 +883,147 @@ async def test_preview_exports_a_baseline_run_and_a_tuned_run(stack):
     assert "+20% on the tuning benchmark vs the baseline variant" in tuned["description"]
 
 
+@pytest.mark.parametrize("source", ["platform", "plugin", "saved_report"])
+async def test_incomparable_catalog_export_omits_all_gains(stack, monkeypatch, source):
+    from sqlalchemy import select
+
+    from app import plugins
+    from app.db.models import AgentReport
+    from app.evaluation.llmbench import _flatten_metrics
+
+    http, factory = stack
+    await _seed(factory)
+    async with factory() as session:
+        for rid, tpm, accuracy in ((101, 10000, 0.8), (102, 12000, 0.7)):
+            result = (await session.execute(select(Result).where(Result.run_id == rid))).scalar_one()
+            result.raw = {"runs": [{
+                "module_name": "bfcl_v4", "status": "done", "passed": True,
+                "params_json": {"concurrency": 2},
+                "metrics_json": {"total_tpm": tpm, "accuracy": accuracy},
+            }]}
+            result.metrics = {**result.metrics, **_flatten_metrics(result.raw)}
+        if source == "platform":
+            run = await session.get(Run, 102)
+            run.benchmark_slug = "different-benchmark"
+        if source == "saved_report":
+            session.add(AgentReport(
+                id=17, title="Diagnostics", lang="en", baseline_run_id=101,
+                attempt_run_ids=[102], comparable=False, markdown="# Diagnostics",
+                comparison={
+                    "baseline": {"run_id": 101}, "attempts": [{"run_id": 102}],
+                    "comparable": False, "reasons": [{"detail": "recorded mismatch"}],
+                },
+            ))
+        await session.commit()
+
+    if source == "plugin":
+        def finalize(document, benchmarks):
+            assert set(benchmarks) == {101, 102}
+            document["comparable"] = False
+            document["reasons"].append({
+                "code": "protocol_differs", "run_id": 102, "detail": "plugin rejected the pair",
+            })
+
+        monkeypatch.setattr(plugins, "enabled", lambda: (
+            plugins.Plugin(name="test_comparison", api_version=plugins.PLUGIN_API_VERSION,
+                           finalize_comparison=finalize),
+        ))
+    response = await http.post("/api/catalog-export/preview", json={
+        "variants": PAIR, "hf": HF, "use_catalog": False,
+        **({"report_id": 17} if source == "saved_report" else {}),
+    })
+    assert response.status_code == 200, response.text
+    out = response.json()
+    assert out["variants"][1]["uplift"] is None
+    tuned = yaml.safe_load(out["files"][1]["text"])
+    assert "vs the baseline" not in tuned["description"]
+    meta = yaml.safe_load(out["files"][2]["text"])
+    assert "uplift" not in meta["tuning"][0]
+    assert "workloads" not in meta["tuning"][0]
+    assert any("not comparable" in warning for warning in out["warnings"])
+    assert not any("quality drops" in warning for warning in out["warnings"])
+
+
+async def test_bfcl_catalog_uses_current_points_and_only_attaches_matching_reports(
+    stack, monkeypatch,
+):
+    from sqlalchemy import select
+
+    from app.agent.comparison import finalized_comparison
+    from app.agent.loader import load_run
+    from app.agent.overlay import RunOverlay
+    from app.db.models import AgentReport
+    from app.evaluation.llmbench import _flatten_metrics
+
+    http, factory = stack
+    await _seed(factory)
+    metric = "bfcl_v4.total_tpm"
+    async with factory() as session:
+        campaign = await session.get(Campaign, 9)
+        campaign.objective = {"target_metric": metric}
+        for rid, top, accuracy, fallback in ((101, 10000, 0.9, 9000), (102, 12000, 0.7, 8000)):
+            result = (await session.execute(select(Result).where(Result.run_id == rid))).scalar_one()
+            result.raw = {"runs": [{
+                "module_name": "bfcl_v4", "status": "done", "passed": True,
+                "params_json": {"concurrency_grid": [2, 4]},
+                "metrics_json": {
+                    "total_tpm": top, "accuracy": accuracy, "reported_concurrency": 4,
+                    "c2": {"total_tpm": fallback, "accuracy": 0.9, "valid": 1},
+                    "c4": {"total_tpm": top, "accuracy": accuracy, "valid": 1},
+                },
+            }]}
+            result.metrics = _flatten_metrics(result.raw)
+            result.objective_value = top
+            result.passed = True
+        await session.commit()
+        before = finalized_comparison(await load_run(session, 101), [await load_run(session, 102)])
+        session.add(AgentReport(
+            id=17, title="Before calibration", baseline_run_id=101, attempt_run_ids=[102],
+            markdown="# Before calibration", comparison=before.model_dump(mode="json"),
+        ))
+        await session.commit()
+
+    monkeypatch.setattr("app.plugins.run_overlay", lambda *args: RunOverlay(
+        quality_floors={"bfcl_v4.accuracy": 0.8},
+    ))
+    request = {"variants": PAIR, "hf": HF, "use_catalog": False}
+    path = "/api/catalog-export/preview"
+    response = await http.post(path, json=request)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["variants"][1]["uplift"] == -20.0
+    assert preview["report_source"] == ""
+    tuning = yaml.safe_load(preview["files"][2]["text"])["tuning"][0]
+    assert tuning["uplift"] == tuning["workloads"][0]["uplift"] == -20.0
+
+    explicit = (await http.post(path, json={**request, "report_id": 17})).json()
+    assert explicit["report_source"] == ""
+    assert any("snapshot" in error for error in explicit["errors"])
+
+    async with factory() as session:
+        current = finalized_comparison(await load_run(session, 101), [await load_run(session, 102)])
+        session.add(AgentReport(
+            id=18, title="After calibration", baseline_run_id=101, attempt_run_ids=[102],
+            markdown="# After calibration", comparison=current.model_dump(mode="json"),
+        ))
+        # A stale translation must not ride along with this matching report.
+        session.add(AgentReport(
+            id=19, title="Old translation", lang="zh", translation_of=18,
+            baseline_run_id=101, attempt_run_ids=[102], markdown="# Old translation",
+            comparison=before.model_dump(mode="json"),
+        ))
+        session.add(AgentReport(
+            id=20, title="Newer stale copy", baseline_run_id=101, attempt_run_ids=[102],
+            markdown="# Newer stale copy", comparison=before.model_dump(mode="json"),
+        ))
+        await session.commit()
+    matched = (await http.post(path, json=request)).json()
+    assert matched["errors"] == []
+    assert matched["report_source"] == "saved:18"
+    html = next(file["text"] for file in matched["files"] if file["kind"] == "report")
+    assert "After calibration" in html and "Old translation" not in html
+
+
 async def test_the_archive_is_the_files_laid_out_as_the_catalog_is(stack):
     http, factory = stack
     await _seed(factory)
@@ -982,14 +1123,43 @@ async def test_an_env_var_settled_once_applies_to_every_later_export(stack):
     assert env_rows(back)["SOMETHING_NEW"] == ("unknown", "kept")
 
 
-async def test_a_saved_report_on_the_same_runs_is_used_before_writing_one(stack):
+async def test_a_saved_report_on_the_same_runs_is_used_before_writing_one(stack, monkeypatch):
+    from app import plugins
+    from app.agent.comparison import comparison_digest, finalized_comparison
+    from app.agent.loader import load_run
     from app.db.models import AgentReport
 
+    def finalize(doc, benchmarks):
+        doc["comparable"] = False
+        doc["benchmark"]["modules"].append({
+            "key": "replay", "module_name": "replay", "params": {
+                "dataset_path": "/private/baseline.jsonl",
+            },
+        })
+        doc["reasons"].append({
+            "code": "module_params_differ", "run_id": 102, "field": "dataset_path",
+            "baseline": "/private/baseline.jsonl", "attempt": "/private/attempt.jsonl",
+        })
+        doc["extensions"] = {"autoreport": {"bfcl_benchmarks": {
+            "102": {"run_id": 102, "modules": [
+                {"params": {"dataset_path": "/private/attempt.jsonl"}},
+            ]},
+        }}}
+
+    monkeypatch.setattr(plugins, "enabled", lambda: (
+        plugins.Plugin(name="test_comparison", api_version=plugins.PLUGIN_API_VERSION,
+                       finalize_comparison=finalize),
+    ))
     http, factory = stack
     await _seed(factory)
     async with factory() as s:
-        s.add(AgentReport(id=7, title="Hand-written", lang="en", baseline_run_id=101,
-                          attempt_run_ids=[102], markdown="# Hand-written", comparison={}))
+        comparison = finalized_comparison(await load_run(s, 101), [await load_run(s, 102)])
+        comparison.snapshot_digest = comparison_digest(comparison)
+        s.add(AgentReport(
+            id=7, title="Hand-written", lang="en", baseline_run_id=101,
+            attempt_run_ids=[102], markdown="# Hand-written", comparable=False,
+            comparison=comparison.model_dump(mode="json"),
+        ))
         s.add(AgentReport(id=8, title="Other runs", lang="en", baseline_run_id=101,
                           attempt_run_ids=[103], markdown="# Other", comparison={}))
         await s.commit()
@@ -999,6 +1169,8 @@ async def test_a_saved_report_on_the_same_runs_is_used_before_writing_one(stack)
     report = out["files"][3]
     assert report["path"] == "models/qwen3.5-35b-a3b/qwen3.5-35b-a3b-h800-report.html"
     assert "Hand-written" in report["text"]
+    for private in ('"102":', "bfcl_benchmarks", comparison.snapshot_digest, "/private/"):
+        assert private not in report["text"]
     meta = yaml.safe_load(out["files"][2]["text"])
     assert meta["tuning"][0]["report"] == "qwen3.5-35b-a3b-h800-report.html"
 

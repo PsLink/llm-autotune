@@ -371,27 +371,32 @@ def modules_of(b: RunBundle) -> list[BenchmarkModuleOut]:
     return out
 
 
-def platform_overlay(campaign) -> BenchmarkPlatformOut:
+def platform_overlay(campaign, *, stage: str = staging.SCREEN) -> BenchmarkPlatformOut:
     """What the PLATFORM says about this benchmark, next to what the benchmark
     itself reported: which metric decides better, and the SLO the objective's
     redlines imply."""
     if campaign is None:
         return BenchmarkPlatformOut()
-    gate = Gate.from_objective(campaign.objective)
+    objective = staging.objective(campaign, stage)
+    gate = Gate.from_objective(objective)
     return BenchmarkPlatformOut(
-        ranking_metric=target_metric(campaign.objective),
-        objective=dict(campaign.objective or {}),
+        ranking_metric=target_metric(objective),
+        objective=dict(objective),
         slo=gate.to_dict() if gate else {},
         gate_text=gate.describe() if gate else "",
-        max_run_minutes=campaign.max_run_minutes or 0,
-        quality_floors=_quality_floors(campaign.objective),
+        max_run_minutes=staging.max_run_minutes(campaign, stage, 0),
+        quality_floors=_quality_floors(objective),
     )
 
 
 def benchmark_part(b: RunBundle) -> BenchmarkPart:
     raw = (b.result.raw if b.result is not None else None) or {}
     told = dict(b.overlay.benchmark if b.overlay else {})
-    slug = str(told.get("slug") or "") or (b.campaign.benchmark_slug if b.campaign else "") or ""
+    stage = staging.stage_of(b.candidate)
+    slug = str(
+        told.get("slug") or raw.get("benchmark_slug") or b.run.benchmark_slug
+        or (staging.benchmark_slug(b.campaign, stage) if b.campaign else "")
+    )
     frozen = str(told.get("config_hash_frozen") or raw.get("benchmark_config_hash") or "")
     recorded = str(told.get("config_hash_recorded") or "")
     web = _llmbench_web_base()
@@ -417,7 +422,7 @@ def benchmark_part(b: RunBundle) -> BenchmarkPart:
         platform=(
             b.overlay.platform
             if b.overlay is not None and b.overlay.platform is not None
-            else platform_overlay(b.campaign)
+            else platform_overlay(b.campaign, stage=stage)
         ),
     )
 
@@ -439,10 +444,6 @@ def results_status(b: RunBundle) -> str:
 def ttft_percentile_of(campaign) -> str:
     gate = Gate.from_objective(campaign.objective) if campaign is not None else None
     return (gate.ttft_percentile if gate else "") or "p50"
-
-
-def gate_of(campaign) -> Gate | None:
-    return Gate.from_objective(campaign.objective) if campaign is not None else None
 
 
 def _meets(level: dict[str, Any], gate: Gate | None, pct: str) -> bool:
@@ -585,15 +586,18 @@ def _gate(b: RunBundle) -> Gate | None:
     campaign objective's."""
     if b.overlay is not None and b.overlay.gate is not None:
         return b.overlay.gate
-    return gate_of(b.campaign)
+    if b.campaign is None:
+        return None
+    return Gate.from_objective(staging.objective(b.campaign, staging.stage_of(b.candidate)))
 
 
-def ranking_metric_of(b: RunBundle) -> str:
+def ranking_objective_of(b: RunBundle) -> dict:
     if b.overlay is not None and b.overlay.ranking_metric:
-        return b.overlay.ranking_metric
+        objective = b.overlay.platform.objective if b.overlay.platform is not None else {}
+        return {**objective, "target_metric": b.overlay.ranking_metric}
     if b.campaign is not None:
-        return target_metric(b.campaign.objective)
-    return ""
+        return staging.objective(b.campaign, staging.stage_of(b.candidate))
+    return {}
 
 
 def _floor_rules(objective: dict | None):
@@ -793,13 +797,21 @@ def results_part(b: RunBundle) -> ResultsPart:
                 )
             )
 
-    verdicts.extend(_floor_verdicts(b, Reader(metrics, reports, cards_of(b))))
+    reader = Reader(metrics, reports, cards_of(b))
+    verdicts.extend(_floor_verdicts(b, reader))
 
     first = scenarios[0] if scenarios else None
-    ranking_metric = ranking_metric_of(b)
+    objective = ranking_objective_of(b)
+    ranking_metric = target_metric(objective) if b.campaign is not None or objective else ""
+    ranking_value = _number(reader.get(ranking_metric)) if ranking_metric else None
+    if ranking_value is None and not scenarios:
+        # Older measurements may have the literal target key but no module report.
+        ranking_value = _number(metrics.get(ranking_metric))
+    if b.overlay is not None and b.overlay.ranking_value is not None:
+        ranking_value = b.overlay.ranking_value
     headline = ResultsHeadline(
         ranking_metric=ranking_metric,
-        ranking_value=_number(metrics.get(ranking_metric)) if ranking_metric else None,
+        ranking_value=ranking_value,
         total_tpm_card_norm=_number(first.summary.get("tpm_card_norm")) if first else None,
         output_tpm_card_norm=_number(first.summary.get("output_tpm_card_norm")) if first else None,
         peak_concurrency=_number(metrics.get(f"{first.key}.peak_concurrency")) if first else None,

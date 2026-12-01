@@ -502,6 +502,7 @@ def gain_pct(src: VariantSource, reference: VariantSource | None) -> float | Non
     if (
         reference is None
         or reference is src
+        or ev.get("not_comparable")
         or not ev.get("metric")
         or ref.get("metric") != ev.get("metric")
         or ref.get("benchmark", "") != ev.get("benchmark", "")

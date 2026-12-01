@@ -29,6 +29,7 @@ _BLANKED_KEYS = frozenset(
         "config_hash_frozen",
         "config_hash_recorded",
         "dataset_build_id",
+        "dataset_path",
         "docker_command",
         "campaign_name",
         "error",
@@ -39,6 +40,8 @@ _NULLED_KEYS = frozenset({"campaign_id", "candidate_id", "benchmark_id", "group"
 
 def publishable(comparison: dict[str, Any]) -> dict[str, Any]:
     doc = copy.deepcopy(comparison or {})
+    doc.pop("extensions", None)
+    doc.pop("snapshot_digest", None)
     runs = [doc.get("baseline") or {}, *(doc.get("attempts") or [])]
     ids = {r.get("run_id"): i + 1 for i, r in enumerate(runs) if r.get("run_id") is not None}
     labels = {
@@ -79,13 +82,15 @@ def publishable(comparison: dict[str, Any]) -> dict[str, Any]:
             # Anything naming a run (a series line, the best run) gets its
             # public name, not the platform's "<campaign> · run <id>".
             named = node.get("run_id") in labels and "label" in node
+            field = node.get("field")
+            private_reason = isinstance(field, str) and field in _BLANKED_KEYS
             for k, v in node.items():
                 if named and k == "label":
                     out[k] = labels[node["run_id"]]
                     continue
                 if k in _DROPPED_KEYS:
                     continue
-                if k in _BLANKED_KEYS:
+                if k in _BLANKED_KEYS or (private_reason and k in {"baseline", "attempt"}):
                     out[k] = "" if isinstance(v, str) else None
                 elif k in _NULLED_KEYS:
                     out[k] = None

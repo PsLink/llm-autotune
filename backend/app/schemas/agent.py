@@ -434,6 +434,8 @@ class ComparisonDocument(BaseModel):
     catalog: dict[str, CatalogEntry] = Field(default_factory=dict)
     rendered: dict[str, Any] | None = None
     links: dict[str, str] = Field(default_factory=dict)
+    extensions: dict[str, Any] = Field(default_factory=dict)
+    snapshot_digest: str = ""
 
 
 # -- reports ---------------------------------------------------------------
@@ -459,6 +461,7 @@ class ReportCreate(BaseModel):
     attempt_run_ids: list[int] = Field(min_length=1)
     comparable: bool = True
     comparison_reasons: list[NotComparableReason] = Field(default_factory=list)
+    comparison_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     markdown: str = Field(min_length=1)
     assets: list[ReportAssetIn] = Field(default_factory=list)
     generator: dict[str, Any] = Field(default_factory=dict)

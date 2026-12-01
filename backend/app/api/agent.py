@@ -39,6 +39,7 @@ from app.objective import target_metric
 from app.schemas.agent import (
     SCHEMA_VERSION,
     BenchmarkPart,
+    BestOut,
     CampaignDocument,
     CampaignRunRow,
     CampaignSummary,
@@ -332,15 +333,15 @@ async def _load_comparison(
         raise _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "baseline_is_an_attempt", run_id=base_id)
     base = await _bundle_or_404(session, base_id)
     others = [await _bundle_or_404(session, rid) for rid in attempt_ids]
-    reasons = cmp.comparability(base, others)
-    if reasons and not force:
+    metrics = tuple(m.strip() for m in series_metrics.split(",") if m.strip())
+    doc = cmp.finalized_comparison(base, others, series_metrics=metrics or cmp.DEFAULT_SERIES_METRICS)
+    if not doc.comparable and not force:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "not_comparable",
-            [r.model_dump() for r in reasons],
+            [r.model_dump() for r in doc.reasons],
         )
-    metrics = tuple(m.strip() for m in series_metrics.split(",") if m.strip())
-    metrics = metrics or cmp.DEFAULT_SERIES_METRICS
-    return cmp.build_comparison(base, others, reasons=reasons, series_metrics=metrics)
+    doc.snapshot_digest = cmp.comparison_digest(doc)
+    return doc
 
 
 @router.get("/comparison", response_model=ComparisonDocument)
@@ -493,6 +494,14 @@ async def create_report(
         force=True,
         series_metrics="",
     )
+    if body.comparison_digest is not None and (
+        body.comparison_digest != doc.snapshot_digest or body.comparable != doc.comparable
+        or (body.comparison_reasons and body.comparison_reasons != doc.reasons)
+    ):
+        raise _error(
+            status.HTTP_409_CONFLICT, "comparison_snapshot_changed",
+            detail="Reload the comparison and regenerate the report from the new snapshot.",
+        )
     if not doc.comparable and body.comparable:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "not_comparable",
@@ -502,11 +511,13 @@ async def create_report(
                 "would not compare"
             ),
         )
-    if not body.comparable:
+    if not body.comparable and body.comparison_digest is None:
         doc.comparable = False
+        doc.best = BestOut()
         for reason in body.comparison_reasons:
             if reason not in doc.reasons:
                 doc.reasons.append(reason)
+        doc.snapshot_digest = cmp.comparison_digest(doc)
     bad_blocks = report_blocks.problems(body.markdown, doc)
     if bad_blocks:
         raise _error(

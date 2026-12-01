@@ -18,12 +18,14 @@ import re
 import zipfile
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import comparison as cmp
 from app.agent import export as report_export
 from app.agent.loader import load_run
+from app.agent.parts import ranking_objective_of
 from app.agent.publish import publishable
 from app.control.catalog_export import (
     CatalogExport,
@@ -60,6 +62,7 @@ from app.db.models import (
 )
 from app.hardware import normalize_gpu_type
 from app.objective import direction, target_metric
+from app.schemas.agent import ComparisonDocument
 from app.schemas.catalog_export import (
     CatalogExportOut,
     CatalogExportRequest,
@@ -253,32 +256,56 @@ _QUALITY_NOT_SCORES = {
 _QUALITY_NAMES = {"gpqa_diamond": "GPQA Diamond"}
 
 
-async def _attach_comparison(session: AsyncSession, sources: list[VariantSource]) -> None:
-    """Give every optimized variant the numbers its report would show: the
-    change in normalized throughput at each scenario's best concurrency within
-    the SLO, and the change in each quality score, against the baseline
-    variant. The same comparison the reports are written from, so an entry
-    and its report can never disagree. Best-effort: without that, the
-    description falls back to the single ranking metric."""
+def _mark_incomparable(src: VariantSource, reasons: list[str]) -> None:
+    previous = src.evidence.get("not_comparable") or []
+    src.evidence = {
+        **src.evidence,
+        "not_comparable": list(dict.fromkeys([*previous, *reasons])),
+        "scenarios": [],
+        "quality": [],
+    }
+
+
+async def _attach_comparison(
+    session: AsyncSession, sources: list[VariantSource],
+) -> ComparisonDocument | None:
+    """Populate export evidence from the finalized comparison for these runs."""
     base = next((s for s in sources if s.role == "baseline"), None)
-    if base is None:
-        return
+    tuned = [src for src in sources if src.role == "optimized"]
+    if base is None or not tuned:
+        return None
     base_bundle = await load_run(session, int(base.origin["run_id"]))
-    if base_bundle is None:
-        return
-    for src in sources:
-        if src.role != "optimized":
-            continue
+    attempts = []
+    for src in tuned:
         bundle = await load_run(session, int(src.origin["run_id"]))
-        if bundle is None:
-            continue
-        reasons = cmp.comparability(base_bundle, [bundle])
-        doc = cmp.build_comparison(base_bundle, [bundle], reasons=reasons).model_dump()
-        attempt = doc["attempts"][0]
-        labels = {
-            sc["key"]: sc.get("label") or sc["key"]
-            for sc in doc["baseline"]["results"]["scenarios"]
+        if bundle is not None:
+            attempts.append(bundle)
+    if base_bundle is None or len(attempts) != len(tuned):
+        for src in tuned:
+            _mark_incomparable(src, ["comparison results are unavailable"])
+        return None
+    comparison = cmp.finalized_comparison(base_bundle, attempts)
+    for src, bundle, run in zip(
+        [base, *tuned], [base_bundle, *attempts], [comparison.baseline, *comparison.attempts],
+        strict=True,
+    ):
+        headline = run.results.headline
+        src.evidence = {
+            **src.evidence,
+            "metric": headline.ranking_metric,
+            "value": headline.ranking_value,
+            "benchmark": comparison.benchmark.llmbench.slug,
+            "direction": direction(ranking_objective_of(bundle)),
+            "feasible": run.results.feasible,
         }
+    if not comparison.comparable:
+        reasons = [reason.detail or reason.code for reason in comparison.reasons]
+        for src in tuned:
+            _mark_incomparable(src, reasons or ["comparison rejected"])
+        return comparison
+    labels = {s.key: s.label or s.key for s in comparison.baseline.results.scenarios}
+    for src, row in zip(tuned, comparison.attempts, strict=True):
+        attempt = row.model_dump()
         scenarios = []
         for sc in attempt["deltas"]["scenarios"]:
             change = ((sc.get("best_level") or {}).get("total_tps_per_machine")) or {}
@@ -313,10 +340,8 @@ async def _attach_comparison(session: AsyncSession, sources: list[VariantSource]
             **(src.evidence or {}),
             "scenarios": scenarios,
             "quality": quality,
-            "not_comparable": [
-                str(r.get("detail") or r.get("code") or r) for r in doc.get("reasons") or []
-            ],
         }
+    return comparison
 
 
 def _public(report: AgentReport) -> AgentReport:
@@ -334,8 +359,23 @@ def _public(report: AgentReport) -> AgentReport:
     )
 
 
+def _matches_snapshot(report: AgentReport, digest: str | None) -> bool:
+    if digest is None:
+        return False
+    frozen = report.comparison or {}
+    stored = frozen.get("snapshot_digest")
+    if stored and stored != digest:
+        return False
+    try:
+        comparison = ComparisonDocument.model_validate(frozen)
+    except ValidationError:
+        return False
+    return cmp.comparison_digest(comparison) == digest
+
+
 async def _report_for(
-    session: AsyncSession, report_id: int, sources: list[VariantSource], name: str
+    session: AsyncSession, report_id: int, sources: list[VariantSource], name: str,
+    digest: str | None,
 ) -> tuple[str, str, list[str]]:
     """The saved report's self-contained HTML, and where it goes in the
     catalog: refused unless it compares exactly the runs being exported."""
@@ -352,6 +392,17 @@ async def _report_for(
         errors.append(
             f"report {report_id} compares runs {sorted(got)}, the entry is from runs {sorted(want)}"
         )
+    report_runs = {report.baseline_run_id, *(report.attempt_run_ids or [])}
+    if report_runs == want and (report.comparable is False or frozen.get("comparable") is False):
+        reasons = [str(r.get("detail") or r.get("code") or "incomparable")
+                   for r in frozen.get("reasons") or []]
+        for src in sources:
+            if src.role == "optimized":
+                _mark_incomparable(src, reasons or ["saved report is diagnostic"])
+    if not errors and not _matches_snapshot(report, digest):
+        errors.append(f"report {report_id} was generated from a different comparison snapshot")
+    if errors:
+        return "", "", errors
     root = report.translation_of or report.id
     rows = (
         (
@@ -365,7 +416,9 @@ async def _report_for(
         .all()
     )
     try:
-        public = [_public(r) for r in (list(rows) or [report])]
+        public = [_public(r) for r in rows if _matches_snapshot(r, digest)]
+        if not public:
+            public = [_public(report)]
         first = next((r for r in public if r.id == report.id), public[0])
         html = report_export.render_html(first, public)
     except report_export.RendererMissing as exc:
@@ -375,7 +428,7 @@ async def _report_for(
 
 
 async def _saved_report(
-    session: AsyncSession, sources: list[VariantSource], name: str
+    session: AsyncSession, sources: list[VariantSource], name: str, digest: str | None,
 ) -> tuple[str, str, str]:
     """The report a tuning result ships with, when the caller named none: the
     newest saved report comparing exactly these runs. Returns its path, HTML
@@ -398,11 +451,12 @@ async def _saved_report(
         .all()
     )
     match = next(
-        (r for r in saved if sorted(int(i) for i in r.attempt_run_ids or []) == sorted(tuned_ids)),
+        (r for r in saved if sorted(int(i) for i in r.attempt_run_ids or []) == sorted(tuned_ids)
+         and _matches_snapshot(r, digest)),
         None,
     )
     if match is not None:
-        path, html, _ = await _report_for(session, match.id, sources, name)
+        path, html, _ = await _report_for(session, match.id, sources, name, digest)
         return path, html, f"saved:{match.id}"
     return "", "", ""
 
@@ -418,7 +472,8 @@ async def _export(
         source, model_name = await _from_run(session, item)
         sources.append(source)
         model_names.append(model_name)
-    await _attach_comparison(session, sources)
+    comparison = await _attach_comparison(session, sources)
+    digest = cmp.comparison_digest(comparison) if comparison is not None else None
 
     name = body.name.strip() or slug(next((n for n in model_names if n), ""))
     existing, note = (
@@ -432,11 +487,11 @@ async def _export(
     report_errors: list[str] = []
     if with_report and body.report_id is not None:
         report_path, report_html, report_errors = await _report_for(
-            session, body.report_id, sources, name
+            session, body.report_id, sources, name, digest,
         )
         report_source = f"saved:{body.report_id}"
     elif with_report:
-        report_path, report_html, report_source = await _saved_report(session, sources, name)
+        report_path, report_html, report_source = await _saved_report(session, sources, name, digest)
     opts = CatalogOptions(
         name=name,
         served_name=body.served_name.strip(),

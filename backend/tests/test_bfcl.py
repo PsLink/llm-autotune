@@ -1,19 +1,85 @@
 """BFCL specs and measures agree with the native LLMBench module contract."""
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from app import quality
-from app.agent.comparison import deltas_between
+from app.agent.comparison import best_of, deltas_between
 from app.agent.parts import best_level_of
+from app.api.campaigns import _resolve_benchmark_specs, _spec
 from app.evaluation.benchmark_spec import BenchmarkSpec, BFCLSpec, QualitySpec, document
-from app.evaluation.llmbench import _flatten_metrics
+from app.evaluation.llmbench import LLMBenchClient, _flatten_metrics
 from app.evaluation.scenarios import is_scenario, scenarios_of
 from app.measures import measures_of, problem_with, value
 from app.measures.workload import describe
 from app.mocks.llmbench_mock import _bfcl_metrics
-from app.schemas.agent import ResultsPart, ScenarioOut
+from app.schemas.agent import ComparisonRun, ResultsHeadline, ResultsPart, ScenarioOut
+
+
+@pytest.mark.parametrize("field", ["benchmark_spec", "verify_benchmark_spec"])
+def test_bfcl_campaign_defaults_to_total_tpm_per_gpu(field):
+    objective_field = field.replace("benchmark_spec", "objective")
+    body = SimpleNamespace(**{field: {"kind": "bfcl"}, objective_field: {}})
+    spec = _spec(body, field)
+    assert getattr(body, objective_field) == {
+        "target_metric": "bfcl_v4/total_tpm_per_gpu", "direction": "maximize",
+    }
+    assert "total_tpm" in spec.bfcl.required_metrics
+
+
+async def test_existing_bfcl_benchmark_defaults_to_total_tpm_per_gpu(monkeypatch):
+    calls = []
+
+    def get_benchmark(self, slug):
+        calls.append(slug)
+        return {"modules": [{"module_name": "bfcl_v4"}]}
+
+    monkeypatch.setattr(LLMBenchClient, "get_benchmark", get_benchmark)
+    body = SimpleNamespace(
+        benchmark_spec=None, benchmark_slug="bfcl-local", objective={},
+        verify_benchmark_spec=None, verify_benchmark_slug="bfcl-custom",
+        verify_objective={"target_metric": "bfcl_v4.accuracy"},
+    )
+    await _resolve_benchmark_specs(body)
+    assert body.objective["target_metric"] == "bfcl_v4/total_tpm_per_gpu"
+    assert body.verify_objective["target_metric"] == "bfcl_v4.accuracy"
+    assert calls == ["bfcl-local"]
+
+
+@pytest.mark.parametrize(("target", "direction", "winner", "value"), [
+    ("bfcl_v4/total_tpm_per_gpu", "maximize", 2, 4500),
+    ("bfcl_v4.total_tpm", "maximize", 1, 12000),
+    ("bfcl_v4.total_tpm", "minimize", 2, 9000),
+])
+def test_standalone_bfcl_winner_uses_campaign_objective(target, direction, winner, value):
+    def run(run_id, total_tpm, cards, passed=True):
+        scenario = ScenarioOut(key="bfcl_v4", kind="bfcl", metrics={"total_tpm": total_tpm})
+        scenario.best_level = best_level_of(
+            scenario, cards=cards, ttft_percentile="p90", gate=None,
+        )
+        return ComparisonRun.model_construct(
+            run_id=run_id, label=str(run_id),
+            results=ResultsPart(
+                run_id=run_id, status="measured", passed=passed, scenarios=[scenario],
+                headline=ResultsHeadline(
+                    ranking_metric=target,
+                    ranking_value=total_tpm / cards if "/" in target else total_tpm,
+                ),
+            ),
+        )
+
+    baseline = run(1, 12000, 4)
+    attempt = run(2, 9000, 2)
+    failed_gate = run(3, 15000, 2, passed=False)
+    best = best_of(baseline, [attempt, failed_gate], objective={
+        "target_metric": target, "direction": direction,
+    })
+    assert best.overall == {
+        "run_id": winner, "label": str(winner), "by": target,
+        "value": value, "passed_only": True,
+    }
 
 
 def test_bfcl_document_and_protocol_identity():
