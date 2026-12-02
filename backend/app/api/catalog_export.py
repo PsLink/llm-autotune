@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent import comparison as cmp
 from app.agent import export as report_export
 from app.agent.loader import load_run
-from app.agent.parts import ranking_objective_of
+from app.agent.parts import benchmark_part, ranking_objective_of
 from app.agent.publish import publishable
 from app.control.catalog_export import (
     CatalogExport,
@@ -294,7 +294,7 @@ async def _attach_comparison(
             **src.evidence,
             "metric": headline.ranking_metric,
             "value": headline.ranking_value,
-            "benchmark": comparison.benchmark.llmbench.slug,
+            "benchmark": benchmark_part(bundle).llmbench.slug,
             "direction": direction(ranking_objective_of(bundle)),
             "feasible": run.results.feasible,
         }

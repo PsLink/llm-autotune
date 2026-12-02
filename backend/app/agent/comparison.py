@@ -274,7 +274,10 @@ def verdict_changes(base: ResultsPart, att: ResultsPart) -> list[VerdictChange]:
 # (`dataset_differs`) instead.
 _REPLAY_UNCOMPARED = frozenset({"dataset_path"})
 _BFCL_PROTOCOL_DEFAULTS = {"case_selection": "head", "allow_request_failures": False}
-_BFCL_PROTOCOL_FIELDS = (*_BFCL_PROTOCOL_DEFAULTS, "bfcl_revision", "protocol_hash")
+_BFCL_PROTOCOL_FIELDS = (
+    *_BFCL_PROTOCOL_DEFAULTS, "bfcl_revision", "protocol_hash",
+    "max_total_seconds", "max_generation_tokens",
+)
 
 
 def _scenario_params(bundle_benchmark) -> dict[str, dict[str, Any]]:
@@ -386,19 +389,19 @@ def comparability(baseline: RunBundle, attempts: list[RunBundle]) -> list[NotCom
         for key in sorted(set(base_params) & set(att_params)):
             base_grid = base_params[key].get("concurrency_grid")
             att_grid = att_params[key].get("concurrency_grid")
-            if key.split("#")[0] == "bfcl_v4" and bool(base_grid) != bool(att_grid):
+            is_bfcl = key.split("#")[0] == "bfcl_v4"
+            if is_bfcl and bool(base_grid) != bool(att_grid):
                 reasons.append(NotComparableReason(
                     code="module_params_differ", run_id=rid, module=key, field="concurrency_grid",
                     baseline=base_grid, attempt=att_grid,
                 ))
-            fields = SCENARIO_PARAMS
-            if key.split("#")[0] == "bfcl_v4":
-                fields += _BFCL_PROTOCOL_FIELDS
-            for field in fields:
+            for field in sorted(base_params[key].keys() | att_params[key].keys()):
                 if bfcl_only and field in ("concurrency", "concurrency_grid"):
                     continue
                 bv, av = base_params[key].get(field), att_params[key].get(field)
-                known = field in _BFCL_PROTOCOL_FIELDS or (bv is not None and av is not None)
+                known = (is_bfcl and field in _BFCL_PROTOCOL_FIELDS) or (
+                    bv is not None and av is not None
+                )
                 if known and str(bv) != str(av):
                     reasons.append(NotComparableReason(
                         code="module_params_differ", run_id=rid, module=key, field=field,

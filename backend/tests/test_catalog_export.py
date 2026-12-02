@@ -936,6 +936,9 @@ async def test_incomparable_catalog_export_omits_all_gains(stack, monkeypatch, s
     assert response.status_code == 200, response.text
     out = response.json()
     assert out["variants"][1]["uplift"] is None
+    if source == "platform":
+        assert "benchmark=bench-82" in out["provenance"][0]
+        assert "benchmark=different-benchmark" in out["provenance"][1]
     tuned = yaml.safe_load(out["files"][1]["text"])
     assert "vs the baseline" not in tuned["description"]
     meta = yaml.safe_load(out["files"][2]["text"])

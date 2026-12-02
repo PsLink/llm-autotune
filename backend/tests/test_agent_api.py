@@ -1024,6 +1024,7 @@ async def test_bfcl_report_separates_accuracy_from_telemetry_and_compares_protoc
 
 @pytest.mark.parametrize("variant", [
     "fixed", "minimize", "scan", "different_objective",
+    "max_total_seconds", "max_generation_tokens",
     "infeasible_attempt", "none_feasible", "different_protocol", "different_hash",
 ])
 async def test_independent_bfcl_comparison_uses_configured_objective(stack, variant):
@@ -1047,6 +1048,12 @@ async def test_independent_bfcl_comparison_uses_configured_objective(stack, vari
             params = {"concurrency": 2 if rid == baseline or variant == "scan" else 8}
             if rid == attempt and variant == "scan":
                 params["concurrency_grid"] = [1, 4]
+            if variant == "max_total_seconds":
+                params["concurrency_grid"] = [1, 4]
+                if rid == baseline:
+                    params["max_total_seconds"] = 300
+            if variant == "max_generation_tokens" and rid == attempt:
+                params["max_generation_tokens"] = 512
             if variant == "different_protocol":
                 params["case_selection"] = "head" if rid == baseline else "tail"
             raw = {"status": "done", "passed": True, "runs": [{
@@ -1074,6 +1081,13 @@ async def test_independent_bfcl_comparison_uses_configured_objective(stack, vari
         })
         assert forced.status_code == 200, forced.text
         assert forced.json()["best"]["overall"] is None
+    elif variant in ("max_total_seconds", "max_generation_tokens"):
+        assert response.status_code == 422, response.text
+        reasons = response.json()["detail"]["reasons"]
+        assert [(r["code"], r["field"], r["baseline"], r["attempt"]) for r in reasons] == [
+            ("module_params_differ", variant, 300, None) if variant == "max_total_seconds"
+            else ("module_params_differ", variant, None, 512)
+        ]
     elif variant == "different_objective":
         assert response.status_code == 422, response.text
         assert "ranking_objective_differs" in response.text
