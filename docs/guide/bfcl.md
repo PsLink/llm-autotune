@@ -4,7 +4,7 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
 
 默认安装脚本固定的 LLMBench v0.3.0 尚未包含 BFCL。使用 BFCL 时，API 和 worker 均需部署包含该模块的 LLMBench 镜像。
 
-在新建调优任务的负载选择中选 **BFCL V4**。选择固定题集、每类题数、题目并发、超时、重试和遥测覆盖率要求。独立 BFCL 默认按 `bfcl_v4.total_tpm`（输入加输出的总 TPM）最大化排名，生成的 benchmark 会自动将 `total_tpm` 加入必报指标；缺失 token usage 时 LLMBench 会指出缺失的指标。也提供 BFCL accuracy 内置目标；生产调优应为准确率配置经过校准的红线。
+在新建调优任务的负载选择中选 **BFCL V4**。选择固定题集、每类题数、题目并发、超时、重试和遥测覆盖率要求。独立 BFCL 默认按 `bfcl_v4/total_tpm_per_gpu`（输入加输出的总 TPM 除以实际 GPU 数）从高到低排名，生成的 benchmark 会自动将 `total_tpm` 加入必报指标；缺失 token usage 时 LLMBench 会指出缺失的指标。也提供 BFCL accuracy 内置目标；生产调优应为准确率配置经过校准的红线。
 
 如需保留原来的性能负载，在质量检测中选择 **BFCL V4**。默认只测生产配置和入围候选，也可选择每轮测量。质量底线使用 `bfcl_v4/accuracy[overall]`，例如允许比生产低 5 个百分点时，保存的红线为：
 
@@ -37,14 +37,14 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
     }
   },
   "objective": {
-    "target_metric": "bfcl_v4.total_tpm",
+    "target_metric": "bfcl_v4/total_tpm_per_gpu",
     "direction": "maximize",
     "redlines": [{"metric": "bfcl_v4/accuracy[overall]", "op": ">=", "value": 0.8}]
   }
 }
 ```
 
-`0.8` 只是准确率底线示例，应根据生产端点校准。附加质量检测时，将相同 BFCL 参数放在 `benchmark_spec.bfcl_quality` 下，主负载仍使用 `kind: sweep` 或 `kind: replay`。验证阶段对应 `verify_benchmark_spec`，独立 BFCL 验证未指定排名指标时也默认按总 TPM 排名。
+`0.8` 只是准确率底线示例，应根据生产端点校准。附加质量检测时，将相同 BFCL 参数放在 `benchmark_spec.bfcl_quality` 下，主负载仍使用 `kind: sweep` 或 `kind: replay`。验证阶段对应 `verify_benchmark_spec`，独立 BFCL 验证未指定排名指标时也默认按每卡总 TPM 排名。
 
 已有 benchmark 仍可以直接填写 slug。管理员可通过 `POST /api/benchmarks/ensure` 创建和锁定模板 `autotune-bfcl-v4-tool-use-v1` 或 `autotune-bfcl-v4-multi-turn-long-context-v1`。自动生成的 benchmark 使用包含 BFCL 参数的哈希 slug；原有未包含 BFCL 的配置保持原来的 slug。
 
@@ -73,7 +73,7 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
 
 报告支持 `table` 的 `type: bfcl` 和 `chart` 的 `type: bfcl`（附 `scenario: bfcl_v4`），展示准确率、每小时通过题数和遥测。质量表只包含 BFCL 的准确率，吞吐和 coverage 不会被误显示为质量分数。
 
-题集包括两题 smoke、五类 tool-use 和独立 multi-turn-long-context。Smoke 只能每类一题；其余每类支持 1–200 题。默认自动生成配置使用每类 20 题；不要用极小样本判断微小精度变化。比较时固定题集、样本数、并发、超时和重试策略，报告会拒绝协议参数不同的直接比较。LLMBench artifact 中的 manifest 还记录 BFCL revision 和 `protocol_hash`，跨 LLMBench 升级比较时应核对这些信息。
+题集包括两题 smoke、五类 tool-use 和独立 multi-turn-long-context。Smoke 只能每类一题；其余每类支持 1–200 题。默认自动生成配置使用每类 20 题；不要用极小样本判断微小精度变化。比较时保持题集、样本数、超时和重试策略一致。独立 BFCL 的默认 campaign 目标是每卡总 TPM，报告按 campaign 配置的目标和方向排名。LLMBench artifact 中的 manifest 还记录 BFCL revision 和 `protocol_hash`，跨 LLMBench 升级比较时应核对这些信息。
 
 ## 单个 run 内的多并发扫描
 
@@ -88,9 +88,14 @@ AutoTune 支持 LLMBench 的 `bfcl_v4` 模块，可以作为独立负载，也�
 顶层指标来自满足 benchmark redline 的最高总 TPM 有效点。部分点失败、超时或总预算耗尽时，
 只要仍有有效且达标的点就可以入榜；没有达标点则不能入榜。用户主动取消时，整次提交
 不能入榜，即使已有达标点。报告保留有效/计划点数、各点失败原因，并标记部分完成或取消。
+
+默认从 **Hub BFCL 赛道**提交扫描并生成自动报告。对仍适用赛道规则的扫描，Hub 榜单和自动报告使用赛道生效的准确率下限及评测红线，从达标点中选实测总 TPM 最高的点。管理员可以在确认基线时校准准确率下限。
+
+直接创建普通 campaign 时，如果只在 campaign 目标中额外设置准确率下限，平台会先按 benchmark 红线选点，再按 campaign 目标判断整次运行是否合格。若所选点未通过额外下限，即使同次扫描有其他达标点，也可能判为不合格。
+
 `max_seconds` 是每点预算，总预算默认是点数乘每点预算，也可用 `max_total_seconds` 指定。
 同一次扫描共用端点缓存，不清缓存，不增加合成 warmup；比较时保持扫描顺序和协议一致。
-不同 grid 的报告默认判为不可直接比较。省略 grid 保留原来的固定并发行为。
+同一 benchmark 下，其余协议参数一致时，独立 BFCL 可以比较不同 grid 的扫描，也可以比较不同并发的固定运行。**暂不支持固定并发与 `concurrency_grid` 扫描混比**，即使扫描包含该固定并发点。省略 grid 使用固定并发。
 
 需要部署支持扫描的 LLMBench 版本。提交级扫描参数为
 `extra_params.bfcl_concurrency_grid`，不能与单值 concurrency override 同时使用；

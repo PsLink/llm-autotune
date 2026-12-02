@@ -447,9 +447,13 @@ report records the flag.
 }
 ```
 
-Returns `{id, url, created_at}`. The report row stores the run ids and the
-comparison document as it was at generation time, so a report can be re-read
-years later even if the benchmark drifted. `GET /api/agent/v1/reports/{id}`
+Returns `{id, url, created_at}`. For reports generated from a comparison,
+copy the default-series comparison's `snapshot_digest` into
+`comparison_digest` on both dry run and save. The server rechecks the
+comparison, including enabled plugin decisions. A changed snapshot returns
+`409 comparison_snapshot_changed`. Reload the comparison and regenerate the
+report. Without a digest, the report stores the comparison available at save
+time. `GET /api/agent/v1/reports/{id}`
 returns all of it. The frontend renders markdown at `/reports/{id}` and
 serves the assets by relative name.
 

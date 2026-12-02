@@ -9,17 +9,21 @@ and a "one knob at a time" narrative read straight off the document.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
-from app import metrics_catalog
+from app import metrics_catalog, plugins
 from app.agent.loader import RunBundle
 from app.agent.parts import (
     benchmark_part,
     environment_part,
     launch_part,
+    ranking_objective_of,
     results_part,
     run_label,
 )
+from app.objective import direction, target_metric
 from app.schemas.agent import (
     BestOut,
     CatalogEntry,
@@ -117,11 +121,11 @@ def catalog_entry(metric: str) -> CatalogEntry:
     return CatalogEntry(key=bare, label=label, unit=unit, better=direction_of(bare))
 
 
-def delta(baseline: Any, attempt: Any, metric: str) -> Delta | None:
+def delta(baseline: Any, attempt: Any, metric: str, *, better: str | None = None) -> Delta | None:
     b, a = _num(baseline), _num(attempt)
     if b is None and a is None:
         return None
-    better = direction_of(metric)
+    better = better or direction_of(metric)
     pct = None
     improved = None
     if b is not None and a is not None:
@@ -141,11 +145,20 @@ def _dict_deltas(base: dict[str, Any], att: dict[str, Any]) -> dict[str, Delta]:
     return out
 
 
-def deltas_between(base: ResultsPart, att: ResultsPart) -> Deltas:
+def deltas_between(base: ResultsPart, att: ResultsPart, *, objective: dict | None = None) -> Deltas:
+    headline_fields = {"ranking_metric", "ranking_value", "quality", "meets_gate"}
     headline = _dict_deltas(
-        base.headline.model_dump(exclude={"ranking_metric", "quality", "meets_gate"}),
-        att.headline.model_dump(exclude={"ranking_metric", "quality", "meets_gate"}),
+        base.headline.model_dump(exclude=headline_fields),
+        att.headline.model_dump(exclude=headline_fields),
     )
+    if base.headline.ranking_metric == att.headline.ranking_metric:
+        minimize = direction({**(objective or {}), "target_metric": base.headline.ranking_metric})
+        ranking = delta(
+            base.headline.ranking_value, att.headline.ranking_value, "ranking_value",
+            better="lower" if minimize == "minimize" else "higher",
+        )
+        if ranking is not None:
+            headline["ranking_value"] = ranking
     scenarios: list[ScenarioDeltas] = []
     att_scenarios = {s.key: s for s in att.scenarios}
     for bs in base.scenarios:
@@ -260,6 +273,11 @@ def verdict_changes(base: ResultsPart, att: ResultsPart) -> list[VerdictChange]:
 # same build never share it. What they replayed is compared by build id
 # (`dataset_differs`) instead.
 _REPLAY_UNCOMPARED = frozenset({"dataset_path"})
+_BFCL_PROTOCOL_DEFAULTS = {"case_selection": "head", "allow_request_failures": False}
+_BFCL_PROTOCOL_FIELDS = (
+    *_BFCL_PROTOCOL_DEFAULTS, "bfcl_revision", "protocol_hash",
+    "max_total_seconds", "max_generation_tokens",
+)
 
 
 def _scenario_params(bundle_benchmark) -> dict[str, dict[str, Any]]:
@@ -271,13 +289,35 @@ def _scenario_params(bundle_benchmark) -> dict[str, dict[str, Any]]:
         out[m.key] = {
             p: m.params.get(p) for p in SCENARIO_PARAMS if p in m.params and p not in skip
         }
+        if m.module_name.split("#")[0] == "bfcl_v4":
+            out[m.key].update({
+                field: m.params.get(field, _BFCL_PROTOCOL_DEFAULTS.get(field))
+                for field in _BFCL_PROTOCOL_FIELDS
+            })
     return out
+
+
+def _bfcl_accuracy_calibration_matches(
+    baseline: RunBundle, attempt: RunBundle, base_hash: str, att_hash: str,
+) -> bool:
+    b_overlay, a_overlay = baseline.overlay, attempt.overlay
+    if b_overlay is None or a_overlay is None or b_overlay.group is None or a_overlay.group is None:
+        return False
+    if (b_overlay.group.kind, b_overlay.group.slug) != (a_overlay.group.kind, a_overlay.group.slug):
+        return False
+    hashes = {base_hash, att_hash}
+    return all(
+        hashes.issubset(overlay.benchmark.get("compatible_bfcl_config_hashes") or [])
+        for overlay in (b_overlay, a_overlay)
+    )
 
 
 def comparability(baseline: RunBundle, attempts: list[RunBundle]) -> list[NotComparableReason]:
     reasons: list[NotComparableReason] = []
     base_bench = benchmark_part(baseline)
     base_params = _scenario_params(base_bench)
+    base_objective = ranking_objective_of(baseline)
+    base_ranking = (target_metric(base_objective), direction(base_objective))
     base_status = results_part(baseline).status
     if base_status not in ("measured", "failed"):
         reasons.append(NotComparableReason(
@@ -313,6 +353,17 @@ def comparability(baseline: RunBundle, attempts: list[RunBundle]) -> list[NotCom
                 code="benchmark_differs", run_id=rid, field="benchmark_slug",
                 baseline=base_bench.llmbench.slug, attempt=att_bench.llmbench.slug,
             ))
+        elif any(
+            m.module_name.split("#")[0] == "bfcl_v4" for m in base_bench.modules
+        ):
+            base_hash = base_bench.llmbench.config_hash_frozen
+            att_hash = att_bench.llmbench.config_hash_frozen
+            if (base_hash and att_hash and base_hash != att_hash
+                    and not _bfcl_accuracy_calibration_matches(baseline, att, base_hash, att_hash)):
+                reasons.append(NotComparableReason(
+                    code="benchmark_differs", run_id=rid, field="config_hash_frozen",
+                    baseline=base_hash, attempt=att_hash,
+                ))
         b_ds, a_ds = base_bench.llmbench.dataset_build_id, att_bench.llmbench.dataset_build_id
         if b_ds and a_ds and b_ds != a_ds:
             reasons.append(NotComparableReason(
@@ -320,12 +371,38 @@ def comparability(baseline: RunBundle, attempts: list[RunBundle]) -> list[NotCom
                 baseline=b_ds, attempt=a_ds,
             ))
         att_params = _scenario_params(att_bench)
+        bfcl_only = all(
+            m.module_name.split("#")[0] == "bfcl_v4"
+            for bench in (base_bench, att_bench) for m in bench.modules if m.is_scenario
+        )
+        if bfcl_only and base_params and att_params:
+            att_objective = ranking_objective_of(att)
+            att_ranking = (target_metric(att_objective), direction(att_objective))
+            if base_ranking != att_ranking:
+                reasons.append(NotComparableReason(
+                    code="ranking_objective_differs", run_id=rid, field="ranking_objective",
+                    baseline={"target_metric": base_ranking[0], "direction": base_ranking[1]},
+                    attempt={"target_metric": att_ranking[0], "direction": att_ranking[1]},
+                ))
         # Only modules both runs actually ran can disagree; a failed attempt
         # that never reached the benchmark has no frozen params to compare.
         for key in sorted(set(base_params) & set(att_params)):
-            for field in SCENARIO_PARAMS:
+            base_grid = base_params[key].get("concurrency_grid")
+            att_grid = att_params[key].get("concurrency_grid")
+            is_bfcl = key.split("#")[0] == "bfcl_v4"
+            if is_bfcl and bool(base_grid) != bool(att_grid):
+                reasons.append(NotComparableReason(
+                    code="module_params_differ", run_id=rid, module=key, field="concurrency_grid",
+                    baseline=base_grid, attempt=att_grid,
+                ))
+            for field in sorted(base_params[key].keys() | att_params[key].keys()):
+                if bfcl_only and field in ("concurrency", "concurrency_grid"):
+                    continue
                 bv, av = base_params[key].get(field), att_params[key].get(field)
-                if bv is not None and av is not None and str(bv) != str(av):
+                known = (is_bfcl and field in _BFCL_PROTOCOL_FIELDS) or (
+                    bv is not None and av is not None
+                )
+                if known and str(bv) != str(av):
                     reasons.append(NotComparableReason(
                         code="module_params_differ", run_id=rid, module=key, field=field,
                         baseline=bv, attempt=av,
@@ -341,27 +418,26 @@ def comparability(baseline: RunBundle, attempts: list[RunBundle]) -> list[NotCom
 # -- best + series -----------------------------------------------------------------
 
 
-def _ranked_value(run: ComparisonRun) -> float | None:
-    r = run.results
-    if r.status != "measured":
-        return None
-    return r.headline.ranking_value
-
-
-def best_of(baseline: ComparisonRun, attempts: list[ComparisonAttempt]) -> BestOut:
+def best_of(
+    baseline: ComparisonRun, attempts: list[ComparisonAttempt], *, objective: dict,
+) -> BestOut:
     runs: list[ComparisonRun] = [baseline, *attempts]
     ranking_metric = baseline.results.headline.ranking_metric or next(
         (a.results.headline.ranking_metric for a in attempts if a.results.headline.ranking_metric),
         "",
     )
-    better = direction_of(ranking_metric) if ranking_metric else "higher"
+    minimize = direction({**objective, "target_metric": ranking_metric}) == "minimize"
     # Passed configs first: a faster service that failed a redline is not a win.
-    candidates = [(r, _ranked_value(r)) for r in runs if _ranked_value(r) is not None]
-    passed = [(r, v) for r, v in candidates if r.results.passed]
-    pool = passed or candidates
+    candidates = [
+        (r, r.results.headline.ranking_value) for r in runs
+        if r.results.status == "measured" and r.results.headline.ranking_value is not None
+    ]
+    passed = [(r, v) for r, v in candidates if r.results.passed and r.results.feasible is not False]
+    has_bfcl = any(s.kind == "bfcl" for r in runs for s in r.results.scenarios)
+    pool = passed if has_bfcl else passed or candidates
     overall = None
     if pool:
-        pick = (max if better == "higher" else min)(pool, key=lambda rv: rv[1])
+        pick = (min if minimize else max)(pool, key=lambda rv: rv[1])
         overall = {
             "run_id": pick[0].run_id, "label": pick[0].label,
             "by": ranking_metric, "value": pick[1], "passed_only": bool(passed),
@@ -461,8 +537,10 @@ def build_comparison(
     series_metrics: tuple[str, ...] = DEFAULT_SERIES_METRICS,
 ) -> ComparisonDocument:
     base = comparison_run(baseline)
+    base_objective = ranking_objective_of(baseline)
     rows: list[ComparisonAttempt] = []
     previous: ComparisonRun = base
+    previous_objective = base_objective
     for position, bundle in enumerate(attempts, start=1):
         run = comparison_run(bundle)
         rows.append(
@@ -471,14 +549,24 @@ def build_comparison(
                 position=position,
                 diff_vs_baseline=config_diff(base, run),
                 diff_vs_previous=config_diff(previous, run),
-                deltas=deltas_between(base.results, run.results),
-                deltas_vs_previous=deltas_between(previous.results, run.results),
+                deltas=deltas_between(base.results, run.results, objective=base_objective),
+                deltas_vs_previous=deltas_between(
+                    previous.results, run.results, objective=previous_objective,
+                ),
                 verdict_changes=verdict_changes(base.results, run.results),
             )
         )
         previous = run
+        previous_objective = ranking_objective_of(bundle)
     series = series_of(base, rows, series_metrics)
     ids = ",".join(str(a.run_id) for a in rows)
+    best = best_of(base, rows, objective=base_objective)
+    if any(
+        reason.code == "ranking_objective_differs"
+        or (reason.field == "concurrency_grid" and bool(reason.baseline) != bool(reason.attempt))
+        for reason in reasons
+    ):
+        best.overall = None
     return ComparisonDocument(
         comparable=not reasons,
         reasons=reasons,
@@ -486,7 +574,7 @@ def build_comparison(
         benchmark=benchmark_part(baseline),
         baseline=base,
         attempts=rows,
-        best=best_of(base, rows),
+        best=best,
         series=series,
         catalog=catalog_for([base, *rows], series),
         links={
@@ -498,3 +586,36 @@ def build_comparison(
             **{f"attempt_{a.position}": f"/api/agent/v1/runs/{a.run_id}" for a in rows},
         },
     )
+
+
+def finalized_comparison(
+    baseline: RunBundle,
+    attempts: list[RunBundle],
+    *,
+    series_metrics: tuple[str, ...] = DEFAULT_SERIES_METRICS,
+) -> ComparisonDocument:
+    """The comparison used by API clients, saved reports, and catalog exports."""
+    doc = build_comparison(
+        baseline, attempts, reasons=comparability(baseline, attempts),
+        series_metrics=series_metrics,
+    )
+    hooks = [plugin.finalize_comparison for plugin in plugins.enabled()
+             if plugin.finalize_comparison is not None]
+    if hooks:
+        benchmarks = {baseline.run.id: doc.benchmark.model_dump(mode="json")}
+        benchmarks.update({
+            bundle.run.id: benchmark_part(bundle).model_dump(mode="json") for bundle in attempts
+        })
+        payload = doc.model_dump(mode="json")
+        for hook in hooks:
+            hook(payload, benchmarks)
+        doc = ComparisonDocument.model_validate(payload)
+    if not doc.comparable:
+        doc.best = BestOut()
+    return doc
+
+
+def comparison_digest(doc: ComparisonDocument) -> str:
+    snapshot = doc.model_dump(mode="json", exclude={"snapshot_digest", "rendered"})
+    payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()

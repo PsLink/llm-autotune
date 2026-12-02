@@ -658,6 +658,37 @@ async def test_a_saved_report_freezes_the_comparison_and_serves_its_assets(stack
     assert missing.status_code == 404
 
 
+async def test_report_save_requires_matching_comparison_snapshot_when_provided(stack):
+    http, factory = stack
+    ids = await _seed_five(factory)
+    query = {"baseline": ids["A"], "attempts": str(ids["C"])}
+    response = await http.get("/api/agent/v1/comparison", params=query)
+    assert response.status_code == 200
+    original = response.json()
+    body = {
+        "title": "Snapshot report", "baseline_run_id": ids["A"],
+        "attempt_run_ids": [ids["C"]], "markdown": "Report body",
+        "comparison_digest": original["snapshot_digest"],
+    }
+    response = await http.post("/api/agent/v1/reports?dry_run=true", json=body)
+    assert response.status_code == 200, response.text
+    async with factory() as session:
+        result = (await session.execute(
+            select(Result).where(Result.run_id == ids["C"]))).scalar_one()
+        result.feasible = False
+        await session.commit()
+    for suffix in ("?dry_run=true", ""):
+        response = await http.post(f"/api/agent/v1/reports{suffix}", json=body)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["error"] == "comparison_snapshot_changed"
+    refreshed = (await http.get("/api/agent/v1/comparison", params=query)).json()
+    assert original["snapshot_digest"] != refreshed["snapshot_digest"]
+    body["comparison_digest"] = refreshed["snapshot_digest"]
+    saved = await http.post("/api/agent/v1/reports", json=body)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["comparison"] == refreshed
+
+
 @pytest.mark.parametrize("comparison_flag", [{}, {"comparable": True}], ids=["default", "explicit"])
 async def test_a_comparable_report_cannot_include_comparison_reasons(stack, comparison_flag):
     http, factory = stack
@@ -991,12 +1022,101 @@ async def test_bfcl_report_separates_accuracy_from_telemetry_and_compares_protoc
     assert "cases_per_category" in response.text
 
 
+@pytest.mark.parametrize("variant", [
+    "fixed", "minimize", "scan", "different_objective",
+    "max_total_seconds", "max_generation_tokens",
+    "infeasible_attempt", "none_feasible", "different_protocol", "different_hash",
+])
+async def test_independent_bfcl_comparison_uses_configured_objective(stack, variant):
+    http, factory = stack
+    baseline = await _seed_run(factory, sid=1, name="base", engine_args={"tp": 4},
+                               base_tps=50, baseline=True)
+    attempt = await _seed_run(factory, sid=2, name="try", engine_args={"tp": 2}, base_tps=55)
+    ranking_metric = "bfcl_v4/total_tpm_per_gpu"
+    async with factory() as session:
+        campaign = await session.get(Campaign, 1)
+        campaign.objective = {
+            "target_metric": ranking_metric,
+            "direction": "minimize" if variant == "minimize" else "maximize",
+        }
+        if variant == "different_objective":
+            campaign.verify_benchmark_slug = campaign.benchmark_slug
+            campaign.verify_objective = {"target_metric": ranking_metric, "direction": "minimize"}
+            candidate = await session.get(Candidate, attempt)
+            candidate.kind = "verification"
+        for rid, tpm in ((baseline, 12000), (attempt, 9000)):
+            params = {"concurrency": 2 if rid == baseline or variant == "scan" else 8}
+            if rid == attempt and variant == "scan":
+                params["concurrency_grid"] = [1, 4]
+            if variant == "max_total_seconds":
+                params["concurrency_grid"] = [1, 4]
+                if rid == baseline:
+                    params["max_total_seconds"] = 300
+            if variant == "max_generation_tokens" and rid == attempt:
+                params["max_generation_tokens"] = 512
+            if variant == "different_protocol":
+                params["case_selection"] = "head" if rid == baseline else "tail"
+            raw = {"status": "done", "passed": True, "runs": [{
+                "module_name": "bfcl_v4", "status": "done", "passed": True,
+                "params_json": params, "metrics_json": {"total_tpm": tpm},
+            }]}
+            result = (await session.execute(
+                select(Result).where(Result.run_id == rid))).scalar_one()
+            if variant == "different_hash":
+                raw["benchmark_config_hash"] = "hash1" if rid == baseline else "hash2"
+            if variant == "none_feasible" or (rid == attempt and variant == "infeasible_attempt"):
+                result.feasible = False
+            result.raw = raw
+            result.metrics = _flatten_metrics(raw)
+        await session.commit()
+
+    response = await http.get("/api/agent/v1/comparison", params={
+        "baseline": baseline, "attempts": str(attempt),
+    })
+    if variant == "scan":
+        assert response.status_code == 422, response.text
+        assert "concurrency_grid" in response.text
+        forced = await http.get("/api/agent/v1/comparison", params={
+            "baseline": baseline, "attempts": str(attempt), "force": True,
+        })
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["best"]["overall"] is None
+    elif variant in ("max_total_seconds", "max_generation_tokens"):
+        assert response.status_code == 422, response.text
+        reasons = response.json()["detail"]["reasons"]
+        assert [(r["code"], r["field"], r["baseline"], r["attempt"]) for r in reasons] == [
+            ("module_params_differ", variant, 300, None) if variant == "max_total_seconds"
+            else ("module_params_differ", variant, None, 512)
+        ]
+    elif variant == "different_objective":
+        assert response.status_code == 422, response.text
+        assert "ranking_objective_differs" in response.text
+    elif variant in ("different_protocol", "different_hash"):
+        assert response.status_code == 422, response.text
+        field = "case_selection" if variant == "different_protocol" else "config_hash_frozen"
+        assert field in response.text
+    else:
+        assert response.status_code == 200, response.text
+        doc = response.json()
+        assert doc["baseline"]["results"]["headline"]["ranking_value"] == 3000
+        if variant == "none_feasible":
+            assert doc["best"]["overall"] is None
+        else:
+            preferred = baseline if variant in ("minimize", "infeasible_attempt") else attempt
+            assert doc["best"]["overall"]["run_id"] == preferred
+            assert doc["best"]["overall"]["by"] == ranking_metric
+            assert doc["best"]["overall"]["value"] == (3000 if preferred == baseline else 4500)
+        ranking_delta = doc["attempts"][0]["deltas"]["headline"]["ranking_value"]
+        assert ranking_delta["improved"] is (variant != "minimize")
+
+
 async def test_verify_report_resolves_an_absolute_bfcl_accuracy_floor(stack):
     http, factory = stack
     rid = await _seed_run(factory, sid=1, name="verify", engine_args={}, base_tps=50)
     async with factory() as session:
         campaign = await session.get(Campaign, 1)
         campaign.verify_benchmark_slug = "bfcl-verify"
+        campaign.verify_max_run_minutes = 75
         campaign.verify_objective = {"target_metric": "bfcl_v4.total_tpm", "redlines": [
             {"metric": "bfcl_v4/accuracy[overall]", "op": ">=", "value": 0.9}]}
         run = await session.get(Run, rid)
@@ -1011,3 +1131,8 @@ async def test_verify_report_resolves_an_absolute_bfcl_accuracy_floor(stack):
     floors = [v for v in response.json()["verdicts"] if v["role"] == "quality_floor"]
     assert floors == [{"module": "bfcl_v4", "metric": "accuracy[overall]", "min": 0.9,
                        "actual": 0.71, "max": None, "role": "quality_floor", "ok": False}]
+    benchmark = await http.get(f"/api/agent/v1/runs/{rid}/benchmark")
+    assert benchmark.status_code == 200, benchmark.text
+    assert benchmark.json()["llmbench"]["slug"] == "bfcl-verify"
+    assert benchmark.json()["platform"]["ranking_metric"] == "bfcl_v4.total_tpm"
+    assert benchmark.json()["platform"]["max_run_minutes"] == 75

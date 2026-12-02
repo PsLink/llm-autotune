@@ -327,10 +327,13 @@ function withQuality(spec: Record<string, unknown> | null) {
     ? { bfcl_quality: form.value.bfcl_quality } : { quality: qualitySpec() }) }
 }
 
+const BFCL_DEFAULT_TARGET = 'bfcl_v4/total_tpm_per_gpu'
+
 /** Whether a module's results can report a target metric: its own
  *  `module.metric` names, or a measure (a name with no module, such as
  *  total_tpm_per_gpu), which the platform derives for every module. */
 function reports(module: string, target: string): boolean {
+  if (module && target.includes('/')) return target.startsWith(`${module}/`)
   return !module || !target.includes('.') || target.startsWith(`${module}.`)
 }
 
@@ -345,9 +348,13 @@ const verifyObjectives = computed(() => objectivesFor(verifyModule.value))
  *  to one it can report, preferring a built-in, unless the current one fits. */
 watch(screenModule, () => {
   const fits = screenObjectives.value
-  if (!fits.length || fits.some((o) => o.id === selectedObjectiveId.value)) return
-  selectedObjectiveId.value = (fits.find((o) => screenModule.value === 'bfcl_v4'
-    ? o.target_metric === 'bfcl_v4.total_tpm' : o.is_builtin) ?? fits[0]).id
+  const module = screenModule.value
+  const current = fits.find((o) => o.id === selectedObjectiveId.value)
+  if (!fits.length || (current && (module !== 'bfcl_v4' || !current.is_builtin
+    || /^bfcl_v4[./]/.test(current.target_metric)))) return
+  selectedObjectiveId.value = (fits.find((o) => o.is_builtin && (
+    module !== 'bfcl_v4' || o.target_metric === BFCL_DEFAULT_TARGET
+  )) ?? fits[0]).id
 })
 watch(verifyModule, () => {
   if (verifyObjectives.value.some((o) => o.id === verifyObjectiveId.value)) return
@@ -457,7 +464,7 @@ const verifyObjectivePayload = computed(() => {
     : qualityVerifyOnly.value ? selectedObjective.value : null
   const floors = qualityOn.value ? qualityFloors() : []
   if (!chosen && staged.value && verifyModule.value === 'bfcl_v4') {
-    return { target_metric: 'bfcl_v4.total_tpm', direction: 'maximize', redlines: floors }
+    return { target_metric: BFCL_DEFAULT_TARGET, direction: 'maximize', redlines: floors }
   }
   if (!chosen) return floors.length && staged.value ? { redlines: floors } : {}
   return {
@@ -727,9 +734,10 @@ async function selectDefaultObjective() {
   } catch {
     /* fall through to the platform default, then the first objective */
   }
+  const target = screenModule.value === 'bfcl_v4' ? BFCL_DEFAULT_TARGET : preferred
   const pick =
-    objectives.value.find((o) => o.is_builtin && o.target_metric === preferred) ??
-    objectives.value[0]
+    screenObjectives.value.find((o) => o.is_builtin && o.target_metric === target) ??
+    screenObjectives.value[0]
   if (pick) selectedObjectiveId.value = pick.id
 }
 

@@ -154,6 +154,10 @@ class Plugin:
         for the run's agent documents (app/agent/overlay.py). The first plugin
         to answer anything but None describes it; one that raises is logged
         and left out.
+    finalize_comparison: `(document, benchmarks) -> None`, amend the agent
+        comparison before it is returned or saved. Both inputs are JSON data.
+        The benchmark map is keyed by run ID. Add plugin report data under
+        `document["extensions"][plugin_name]`. A failure aborts the comparison.
     run_selector: `(session, token) -> run id | None`, for a run selector
         the agent API does not know (`?baseline=` and friends take run ids;
         a plugin may accept its own spelling, e.g. a request id). Raise
@@ -180,6 +184,7 @@ class Plugin:
     submission_extras: Callable[[Session, Run, dict[str, Any]], dict[str, Any]] | None = None
     run_overlay: Callable[[Session, Run, Campaign | None], RunOverlay | None] | None = None
     run_selector: Callable[[Session, str], int | None] | None = None
+    finalize_comparison: Callable[[dict[str, Any], dict[int, dict[str, Any]]], None] | None = None
 
     @property
     def version_table(self) -> str:

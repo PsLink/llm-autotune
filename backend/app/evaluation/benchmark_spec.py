@@ -92,6 +92,7 @@ class QualitySpec(BaseModel):
 
 
 BFCL_MODULE = "bfcl_v4"
+BFCL_DEFAULT_TARGET = f"{BFCL_MODULE}/total_tpm_per_gpu"
 BFCL_TASK_SETS = (
     "bfcl-v4-smoke-v1", "bfcl-v4-tool-use-v1",
     "bfcl-v4-multi-turn-long-context-v1",
@@ -399,7 +400,7 @@ class BenchmarkSpec(Workload):
         bfcl = self.bfcl or self.bfcl_quality
         if bfcl is None:
             return
-        targets = {"bfcl_v4.total_tpm", "bfcl_v4/total_tpm", "bfcl_v4/total_tpm_per_gpu"}
+        targets = {"bfcl_v4.total_tpm", "bfcl_v4/total_tpm", BFCL_DEFAULT_TARGET}
         if self.kind == "bfcl":
             targets.update(("", "total_tpm", "total_tpm_per_gpu"))
         if target in targets and "total_tpm" not in bfcl.required_metrics:

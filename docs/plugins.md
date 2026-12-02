@@ -56,6 +56,7 @@ Every hook is optional:
 | `queue_arrival(session, campaign)` | when a campaign joined the queue, for one that stands for an older request |
 | `submission_extras(session, run, context)` | fields for the run's LLMBench submission; `contributor` and `source_url` replace the platform's, anything else is added to the body |
 | `run_overlay(session, run, campaign)` | what the plugin knows about a run it started for a request of its own, for the run's agent documents (`RunOverlay`, see [Runs in the agent API](#runs-in-the-agent-api)) |
+| `finalize_comparison(document, benchmarks)` | amend the JSON comparison before the agent API returns or saves it. The benchmark parts are keyed by run ID. Put report data under `document["extensions"][plugin_name]` and keep the hook deterministic so the same inputs produce the same snapshot digest. Hook failures abort the comparison. |
 | `run_selector(session, token)` | a run id for an agent API run selector of the plugin's own spelling; raise `SelectorRefused` to answer with a specific error |
 | `openapi_tags` | descriptions of the plugin's API tags, shown in the API docs with the platform's |
 

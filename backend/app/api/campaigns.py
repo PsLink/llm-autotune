@@ -56,7 +56,12 @@ from app.db.models import (
     is_baseline_candidate,
     is_in_place_baseline,
 )
-from app.evaluation.benchmark_spec import BenchmarkSpec, ensure_spec
+from app.evaluation.benchmark_spec import (
+    BFCL_DEFAULT_TARGET,
+    BFCL_MODULE,
+    BenchmarkSpec,
+    ensure_spec,
+)
 from app.evaluation.benchmarks import BenchmarkRefused
 from app.evaluation.llmbench import LLMBenchClient
 from app.evaluation.ranking import leaderboard_entries
@@ -307,7 +312,7 @@ def _spec(body, field: str) -> BenchmarkSpec | None:
     spec.require_ranking_metric(target)
     if spec.kind == "bfcl" and not target:
         setattr(body, objective_field, {"direction": "maximize", **objective,
-                                        "target_metric": "bfcl_v4.total_tpm"})
+                                        "target_metric": BFCL_DEFAULT_TARGET})
     return spec
 
 
@@ -315,10 +320,24 @@ async def _resolve_benchmark_specs(body: CampaignCreate) -> None:
     """Turn each described workload into its benchmark on LLMBench, so the
     rest of creation — and every run after it — sees an ordinary slug. A
     replay of a rolling profile also pins that profile, unless one is set."""
-    for spec_field, slug_field in (("benchmark_spec", "benchmark_slug"),
-                                   ("verify_benchmark_spec", "verify_benchmark_slug")):
+    existing: dict[str, bool] = {}
+    for spec_field, slug_field, objective_field in (
+        ("benchmark_spec", "benchmark_slug", "objective"),
+        ("verify_benchmark_spec", "verify_benchmark_slug", "verify_objective"),
+    ):
         spec = _spec(body, spec_field)
         if spec is None:
+            slug = getattr(body, slug_field)
+            objective = getattr(body, objective_field) or {}
+            if slug and not objective.get("target_metric"):
+                if slug not in existing:
+                    existing[slug] = await anyio.to_thread.run_sync(
+                        _existing_bfcl_benchmark, slug,
+                    )
+                if existing[slug]:
+                    setattr(body, objective_field, {
+                        "direction": "maximize", **objective, "target_metric": BFCL_DEFAULT_TARGET,
+                    })
             continue
         try:
             ensured = await anyio.to_thread.run_sync(lambda spec=spec: ensure_spec(spec))
@@ -334,6 +353,20 @@ async def _resolve_benchmark_specs(body: CampaignCreate) -> None:
             body.dataset_profile = spec.dataset_profile.strip()
         if spec.kind == "replay" and spec.dataset_frozen.strip():
             body.dataset_frozen = spec.dataset_frozen.strip()
+
+
+def _existing_bfcl_benchmark(slug: str) -> bool:
+    if slug.startswith("autotune-bfcl-"):
+        return True
+    if not get_settings().llmbench_base_url:
+        return False
+    try:
+        benchmark = LLMBenchClient(max_attempts=1).get_benchmark(slug)
+    except (httpx.HTTPError, ValueError, KeyError):
+        logger.info("could not inspect existing benchmark %s", slug)
+        return False
+    modules = (benchmark or {}).get("modules") or []
+    return [module.get("module_name") for module in modules] == [BFCL_MODULE]
 
 
 async def _benchmark_estimates(body: CampaignCreate) -> dict[str, float | None]:

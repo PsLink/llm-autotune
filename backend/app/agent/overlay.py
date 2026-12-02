@@ -37,6 +37,8 @@ class RunOverlay:
     benchmark: dict[str, Any] = field(default_factory=dict)
     # slug, config_hash_frozen, config_hash_recorded, benchmark_id,
     # submission_id (LLMBench's), dataset_build_id
+    # compatible_bfcl_config_hashes asserts an accuracy-only calibration
+    # lineage for runs in the same plugin group and benchmark.
     platform: BenchmarkPlatformOut | None = None  # in place of the campaign's
     # -- results
     metrics: dict[str, Any] = field(default_factory=dict)  # over the result's
@@ -45,5 +47,6 @@ class RunOverlay:
     gate: Gate | None = None  # the SLO levels are judged against
     quality_floors: dict[str, float] | None = None  # in place of the objective's
     ranking_metric: str = ""
+    ranking_value: float | None = None  # the plugin's value for ranking_metric
     # -- comparison
     group: RunGroup | None = None
