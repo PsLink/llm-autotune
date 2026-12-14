@@ -162,8 +162,9 @@ def test_allowed_nodes_intersect_node_selector_before_capacity_admission():
     api.nodes = [eligible]
     api.list_cluster_pods = lambda: []
 
-    with pytest.raises(LaunchDeferred, match="no nodes match"):
+    with pytest.raises(LaunchDeferred, match="no nodes match") as exc:
         driver.launch_nodes(llmsvc._spec(allowed_nodes=["a"]))
+    assert exc.value.waiting_for == WaitingFor.PLACEMENT
     assert not api.applied
 
     driver.launch_nodes(llmsvc._spec(allowed_nodes=["hostname-a"]))
@@ -390,7 +391,7 @@ def test_supervisor_keeps_run_pending_then_submits_after_capacity_returns():
     from sqlalchemy import select
 
     from app.db.models import Machine, Run, RunStatus
-    from tests.test_queue_tickets import _campaign, _supervisor
+    from tests.test_queue_tickets import _job, _supervisor
 
     supervisor, factory = _supervisor()
     driver = k8s._driver(k8s._clone(k8s_workload_kind="deployment"))
@@ -400,11 +401,11 @@ def test_supervisor_keeps_run_pending_then_submits_after_capacity_returns():
     driver.api.list_cluster_pods = lambda: pods
     with factory() as session:
         session.get(Machine, 1).node_selector = POOL
-        _campaign(session, 2, "gpu-01")
+        job_id = _job(session, "gpu-01")
         session.commit()
     supervisor.tick()
     with factory() as session:
-        run = session.scalars(select(Run).where(Run.campaign_id == 2)).one()
+        run = session.scalars(select(Run).where(Run.job_id == job_id)).one()
         assert run.status == RunStatus.PENDING and run.waiting_for == WaitingFor.CARDS
         assert POOL in run.waiting_reason and "need 2" in run.waiting_reason
         run_id = run.id

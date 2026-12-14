@@ -1153,6 +1153,7 @@ class K8sDriver(DeploymentDriver):
         if whole_pool:
             pool = f"HAMi pool {whole_pool} on {pool}"
         reason = None
+        waiting_for = WaitingFor.CARDS
         reading = "candidate nodes"
         try:
             nodes = self.api.list("nodes", label_selector=labels)
@@ -1192,6 +1193,7 @@ class K8sDriver(DeploymentDriver):
         else:
             if not nodes:
                 reason = f"no nodes match {pool}"
+                waiting_for = WaitingFor.PLACEMENT
             elif not ready:
                 reason = f"no Ready, schedulable nodes in {pool}"
             elif unbound:
@@ -1220,7 +1222,7 @@ class K8sDriver(DeploymentDriver):
             raise LaunchDeferred(
                 f"{reason}; need {per_pod} x {resource} on one node "
                 f"(pods × cards: {demand}; {total} cards total)",
-                WaitingFor.CARDS,
+                waiting_for,
             )
 
     def launch(self, spec: LaunchSpec) -> tuple[DeploymentHandle, str]:
