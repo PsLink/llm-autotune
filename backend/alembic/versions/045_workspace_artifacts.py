@@ -1,7 +1,7 @@
 """Workspace artifacts: agent-published files kept on a workspace.
 
 Revision ID: 045_workspace_artifacts
-Revises: 044_recipe_outputs
+Revises: 044_merge_recipe_outputs
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "045_workspace_artifacts"
-down_revision = "044_recipe_outputs"
+down_revision = "044_merge_recipe_outputs"
 branch_labels = None
 depends_on = None
 
