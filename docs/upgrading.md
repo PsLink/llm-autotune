@@ -27,6 +27,12 @@ are no clusters and no machines), and the screen benchmark on LLMBench.
 
 ## Migrations
 
+Databases at `037_recipe_outputs` (Campaign) and `044_recipe_outputs`
+(Job) both upgrade through `044_merge_recipe_outputs`. This preserves
+existing catalog records and lets a Job save a recipe without a Campaign.
+Use the normal bootstrap on either database. Manually stamping a revision
+would skip the column and foreign key changes.
+
 The chain starts at `001_initial`, and every schema change is an incremental
 revision on top of it, so `helm upgrade` is all an upgrade needs. A migration
 only adds (a table, a nullable or defaulted column): during an upgrade the old
