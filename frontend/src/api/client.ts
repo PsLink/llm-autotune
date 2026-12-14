@@ -321,7 +321,7 @@ export interface LeaseStatus {
   returnable_at: string | null
   live_runs: {
     run_id: number
-    campaign_id: number
+    campaign_id: number | null
     status: string
     gpus: number[]
     started_at: string | null

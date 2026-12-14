@@ -20,7 +20,17 @@ from sqlalchemy.orm import sessionmaker
 from app.core import apikeys
 from app.core.auth import create_token
 from app.db.base import Base, get_async_session
-from app.db.models import ApiKey, LeaseState, Machine, MachineState, User
+from app.db.models import (
+    ApiKey,
+    ConfigRecord,
+    Job,
+    LeaseState,
+    Machine,
+    MachineState,
+    Run,
+    RunStatus,
+    User,
+)
 from app.main import app
 
 _counter = count()
@@ -248,6 +258,29 @@ async def test_status_reports_the_word_an_external_caller_acts_on(client):
     body = (await client.get("/api/machines/node-24/lease")).json()
     assert body["readiness"] in ("busy", "idle", "returnable")
     assert "headline" in body["stage"]
+
+
+async def test_a_live_job_run_can_be_listed_and_drained(client):
+    await _lease(client, host="10.0.0.1")
+    async with client.db() as session:
+        job = Job(config=ConfigRecord(config_hash="test-config"), benchmark_slug="test-bench")
+        session.add(job)
+        await session.flush()
+        session.add(Run(id=1, job_id=job.id, machine_id=1, status=RunStatus.WAITING_READY.value))
+        await session.commit()
+
+    path = "/api/machines/node-24/lease"
+    status = await client.get(path)
+    assert status.status_code == 200
+    assert status.json()["readiness"] == "busy"
+    (live,) = status.json()["live_runs"]
+    assert live["run_id"] == 1 and live["campaign_id"] is None
+    fleet = await client.get("/api/machines/lease")
+    assert fleet.status_code == 200
+    assert fleet.json()[0]["live_runs"] == [live]
+    drain = await client.post(f"{path}/end", json={"mode": "eager"})
+    assert drain.status_code == 200
+    assert drain.json()["live_runs"] == [live]
 
 
 async def test_status_for_an_unknown_machine_is_a_404(client):
