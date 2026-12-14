@@ -117,6 +117,8 @@ hold up submission. If the inventory or candidate nodes cannot be read, the Run 
 Helm setting and `gpu-cluster.sh --count-free-cards` grant inventory and cluster-wide pod
 reads. Ordinary node pools use unfinished pods across all namespaces to estimate
 occupancy and fall back to scheduler placement when they cannot read cluster occupancy.
+The worker still checks namespace GPU quotas in that case. An unreadable quota or
+insufficient quota keeps the run **Pending** until a later tick.
 Capacity can change between the check and the scheduler binding the pod. To use
 scheduler-only placement, set `AUTOTUNE_K8S_CHECK_POOL_CAPACITY=false` on the worker.
 

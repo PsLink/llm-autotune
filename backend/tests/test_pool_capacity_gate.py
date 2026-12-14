@@ -170,6 +170,39 @@ def test_allowed_nodes_intersect_node_selector_before_capacity_admission():
     assert any(obj["kind"] == "LLMService" for obj in api.applied)
 
 
+@pytest.mark.parametrize("missing", ["nodes", "pods"])
+def test_namespace_quota_still_gates_when_cluster_visibility_is_limited(missing):
+    driver = k8s._driver(k8s._clone(k8s_node_selector=POOL))
+    api = driver.api
+    api.nodes = [node("a", 8)]
+    original_list = api.list
+    key = f"requests.{GPU}"
+    status = {"hard": {key: "4"}, "used": {key: "4"}}
+
+    def list_resources(resource, label_selector=""):
+        if resource == missing or (resource == "resourcequotas" and status is None):
+            raise RuntimeError("forbidden")
+        if resource == "resourcequotas":
+            return [{"status": status}]
+        return original_list(resource, label_selector)
+
+    api.list = list_resources
+    api.list_cluster_pods = lambda: list_resources("pods")
+    with pytest.raises(LaunchDeferred, match="quota has 0 free") as exc:
+        driver.launch_nodes(k8s._spec())
+    assert exc.value.waiting_for == WaitingFor.CARDS
+    assert not api.applied
+
+    status = None
+    with pytest.raises(LaunchDeferred, match="quota is unreadable"):
+        driver.launch_nodes(k8s._spec())
+    assert not api.applied
+
+    status = {"hard": {key: "4"}, "used": {key: "0"}}
+    driver.launch_nodes(k8s._spec())
+    assert api.applied
+
+
 def test_unknown_pod_occupancy_keeps_namespace_scoped_install_working():
     driver = k8s._driver(k8s._clone(k8s_node_selector=POOL))
     driver.api.nodes = [node("a", 4)]

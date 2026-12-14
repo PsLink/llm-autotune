@@ -1075,6 +1075,7 @@ class K8sDriver(DeploymentDriver):
         pool = labels or "any node"
         if whole_pool:
             pool = f"HAMi pool {whole_pool} on {pool}"
+        reason = None
         reading = "candidate nodes"
         try:
             nodes = self.api.list("nodes", label_selector=labels)
@@ -1109,8 +1110,8 @@ class K8sDriver(DeploymentDriver):
                 # Read-only cluster visibility is optional for ordinary node pools.
                 logger.warning("Run %s: capacity unknown for %s; using Kubernetes placement: %s",
                                spec.run_id, pool, exc)
-                return
-            reason = f"{pool}: {reading} is unavailable ({exc})"
+            else:
+                reason = f"{pool}: {reading} is unavailable ({exc})"
         else:
             if not nodes:
                 reason = f"no nodes match {pool}"
@@ -1122,16 +1123,17 @@ class K8sDriver(DeploymentDriver):
             elif sum(free) < total or not _gpu_pods_fit(free, requests):
                 reason = (f"{pool} has at most {max(free)} free on one node "
                           f"and {sum(free)} free in total")
+        # A namespace Role can read quota even without cluster-wide node or pod access.
+        if reason is None:
+            quotas = self._card_quotas(resource, unscoped_only=True)
+            if quotas is None:
+                reason = f"namespace {self.settings.k8s_namespace} GPU quota is unreadable"
             else:
-                quotas = self._card_quotas(resource, unscoped_only=True)
-                if quotas is None:
-                    reason = f"namespace {self.settings.k8s_namespace} GPU quota is unreadable"
-                else:
-                    remaining = min((hard - used for hard, used in quotas), default=total)
-                    if remaining >= total:
-                        return
-                    reason = (f"namespace {self.settings.k8s_namespace} quota has "
-                              f"{remaining} free for {pool}")
+                remaining = min((hard - used for hard, used in quotas), default=total)
+                if remaining >= total:
+                    return
+                reason = (f"namespace {self.settings.k8s_namespace} quota has "
+                          f"{remaining} free for {pool}")
         # Recovery after an apply succeeded but its database transaction did not:
         # the existing workload may itself be using the last available cards.
         if self.api.get(self._resource, spec.container_name) is None:
