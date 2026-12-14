@@ -55,6 +55,7 @@ from app.db.models import (
     WorkspaceResult,
     WorkspaceStatus,
 )
+from app.evaluation.benchmark_spec import QUALITY_MODULE
 from app.evaluation.llmbench import module_reports
 from app.measures import Reader
 from app.workspaces import targets as target_book
@@ -1163,7 +1164,8 @@ def _follow_final_checks(session: Session, ws: Workspace) -> None:
                 if q.get("floor") is None:
                     continue
                 metric = f"accuracy[{q['task']}]"
-                value = reader.get(metric)
+                # An unqualified measure reads the main throughput module.
+                value = reader.get(f"{QUALITY_MODULE}/{metric}")
                 if not isinstance(value, (int, float)):
                     problems.append({"path": metric, "message": f"{metric} was not reported"})
                 elif value < float(q["floor"]):

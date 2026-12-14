@@ -123,7 +123,7 @@ class LeaseEndRequest(BaseModel):
 
 class LiveRun(BaseModel):
     run_id: int
-    campaign_id: int
+    campaign_id: int | None
     status: str
     gpus: list[int]
     started_at: datetime | None

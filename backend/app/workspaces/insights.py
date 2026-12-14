@@ -186,6 +186,8 @@ def measurements(session: Session, ws: Workspace) -> list[Measured]:
     of deployments that ran to the end; not final checks."""
     from app.workspaces import core  # the results' own reading of a job
 
+    if ws.target_id is None:  # A Setup draft has no objective or jobs yet.
+        return []
     metric = core.target_document(session, ws)["objective"]["metric"]
     out = []
     for job in session.scalars(select(Job).where(
