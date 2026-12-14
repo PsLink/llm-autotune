@@ -463,8 +463,9 @@ def _frozen(factory, name: str, endpoint: str, **kw) -> str:
         return str(row.id)
 
 
+@pytest.mark.parametrize("quality_score", [0.7, 0.4, None])
 async def test_held_out_search_datasets_keep_the_validation_dataset_out(
-        stack, _llmbench, monkeypatch):  # noqa: F811
+        stack, _llmbench, monkeypatch, quality_score):  # noqa: F811
     from app.workspaces import setup as setup_book
 
     # The stand-in stack measures a sweep metric, which a replay never
@@ -480,7 +481,8 @@ async def test_held_out_search_datasets_keep_the_validation_dataset_out(
         "name": "held out",
         "target": {"model": {"hf_id": MODEL, "served_name": SERVED}, "model_path": "/models/q",
                    "workload": {"dataset": validation},
-                   "measurement": {"replay": "timed", "quality": ["gpqa_diamond"],
+                   "measurement": {"replay": "timed",
+                                   "quality": [{"task": "gpqa_diamond", "floor": 0.6}],
                                    "objective": METRIC}},
         "search": {"start": {"config": configs[0]},
                    "datasets": {"held_out": {"search_on": [screen]}}},
@@ -520,6 +522,16 @@ async def test_held_out_search_datasets_keep_the_validation_dataset_out(
                            headers=agent)).json()["items"]
     assert none == [], "nothing was searched on the held-out dataset"
     best = next(r for r in rows if r["config"]["id"] == configs[1])
+    # Only the final check runs OpenCompass alongside the throughput module.
+    poll = sup.bench.poll
+
+    def with_quality(ref):
+        outcome = poll(ref)
+        if quality_score is not None:
+            outcome.metrics["opencompass.gpqa_diamond"] = quality_score
+        return outcome
+
+    monkeypatch.setattr(sup.bench, "poll", with_quality)
     await http.post(f"/workspaces/{wid}/results/{best['id']}/declare", headers=agent,
                     json={"as": "final"})
     with factory() as s:
@@ -534,6 +546,13 @@ async def test_held_out_search_datasets_keep_the_validation_dataset_out(
     _ticks(sup, 10)
     checked = (await http.get(f"/workspaces/{wid}/results/{best['id']}", headers=agent)).json()
     check = checked["final_check"]
+    if quality_score is None or quality_score < 0.6:
+        assert check["status"] == "failed" and not checked["declared"]
+        problem = check["problems"][0]
+        assert problem["path"] == "accuracy[gpqa_diamond]"
+        reason = "not reported" if quality_score is None else "below its floor"
+        assert reason in problem["message"]
+        return
     assert check["status"] == "passed" and check["start_job"], check
     assert isinstance(check["gain"], float)
     summary = (await http.get(f"/workspaces/{wid}/summary")).json()
