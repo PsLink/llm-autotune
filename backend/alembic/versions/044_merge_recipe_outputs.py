@@ -23,6 +23,19 @@ def upgrade() -> None:
                 "fk_recipe_outputs_job_id", "jobs", ["job_id"], ["id"], ondelete="SET NULL"
             )
 
+    # 042_setup allowed a missing timestamp on incremental upgrades. A fresh
+    # database already follows DatasetRecord's non-null creation time.
+    columns = sa.inspect(op.get_bind()).get_columns("workload_datasets")
+    if any(c["name"] == "created_at" and c["nullable"] for c in columns):
+        op.execute(
+            "UPDATE workload_datasets SET created_at = COALESCE(frozen_at, CURRENT_TIMESTAMP)"
+            " WHERE created_at IS NULL"
+        )
+        with op.batch_alter_table("workload_datasets") as batch:
+            batch.alter_column(
+                "created_at", existing_type=sa.DateTime(timezone=True), nullable=False
+            )
+
 
 def downgrade() -> None:
     # Both parent schemas accept the additional nullable column. A job's

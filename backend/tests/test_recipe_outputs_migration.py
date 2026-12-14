@@ -19,6 +19,11 @@ def test_a_saved_campaign_recipe_survives_the_job_upgrade(start, monkeypatch):
     with engine.begin() as conn:
         for table in ("campaigns", "jobs", "runs", "candidates"):
             conn.exec_driver_sql(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql(
+            "CREATE TABLE workload_datasets (id INTEGER PRIMARY KEY, "
+            "created_at TIMESTAMP, frozen_at TIMESTAMP)"
+        )
+        conn.exec_driver_sql("INSERT INTO workload_datasets (id) VALUES (1)")
         for version in (start, "044_merge_recipe_outputs"):
             module = scripts.get_revision(version).module
             monkeypatch.setattr(module, "op", Operations(MigrationContext.configure(conn)))
@@ -32,11 +37,19 @@ def test_a_saved_campaign_recipe_survives_the_job_upgrade(start, monkeypatch):
         assert conn.exec_driver_sql(
             "SELECT campaign_id, job_id, digest FROM recipe_outputs"
         ).one() == (1, None, "sha256:abc")
+        assert conn.exec_driver_sql("SELECT created_at FROM workload_datasets").scalar_one()
         view = sa.inspect(conn)
+        assert not next(
+            c["nullable"]
+            for c in view.get_columns("workload_datasets")
+            if c["name"] == "created_at"
+        )
         columns = {c["name"]: c for c in view.get_columns("recipe_outputs")}
         assert columns["campaign_id"]["nullable"] and columns["job_id"]["nullable"]
-        assert any(fk["referred_table"] == "jobs" and fk["options"]["ondelete"] == "SET NULL"
-                   for fk in view.get_foreign_keys("recipe_outputs"))
+        assert any(
+            fk["referred_table"] == "jobs" and fk["options"]["ondelete"] == "SET NULL"
+            for fk in view.get_foreign_keys("recipe_outputs")
+        )
         assert "uq_recipe_outputs_revision" in {
             c["name"] for c in view.get_unique_constraints("recipe_outputs")
         }
