@@ -258,3 +258,50 @@ async def test_a_plugin_adds_an_import_source(stack, monkeypatch):
     assert ok.status_code == 200, ok.text
     assert ok.json()["config"]["origin"] == {"kind": "hub_entry", "ref": "entry 7"}
     assert refused.status_code == 422 and refused.json()["error"]["message"] == "no entry 7"
+
+
+@pytest.mark.parametrize("first", ["", "sha256:" + "a" * 64])
+def test_an_image_pin_survives_same_tag_reimports_and_document_round_trips(db, first):
+    from app.api.v1.configs import check
+    from app.ledger import refs
+
+    pins = ["", "sha256:" + "a" * 64, "sha256:" + "b" * 64]
+    records = {}
+    for pin in (first, *pins):
+        recipe = RECIPE.model_copy(update={"image_digest": pin})
+        row = ledger.record(db, recipe)
+        assert row.recipe["image_digest"] == pin
+        assert row.config_hash == config_hash(recipe)
+        assert records.setdefault(pin, row.id) == row.id
+        doc = ledger.document(row)
+        ref = {"document": doc}
+        assert check(db, ref)["config_hash"] == row.config_hash
+        assert refs.resolve(db, ref).id == row.id
+    assert len(set(records.values())) == 3
+    for pin, ident in records.items():
+        assert db.get(ConfigRecord, ident).recipe["image_digest"] == pin
+
+
+def test_upgrading_preserves_an_existing_pinned_config_id_and_its_measurements(db):
+    pinned = RECIPE.model_copy(update={"image_digest": "sha256:" + "d" * 64})
+    original = ledger.record(db, pinned)
+    original.config_hash = RECIPE.hash()  # recorded before pins were distinguished
+    db.commit()
+    assert ledger.record(db, pinned).id == original.id
+    plain = ledger.record(db, RECIPE)
+    assert plain.id != original.id and not plain.recipe["image_digest"]
+    assert ledger.record(db, RECIPE).id == plain.id
+    assert original.config_hash == RECIPE.hash()
+    assert original.recipe["image_digest"] == pinned.image_digest
+
+
+async def test_conflicting_digest_spellings_are_rejected_during_preview(stack):
+    http, _ = stack
+    image = {"tag": "repo:v1@sha256:" + "1" * 64, "digest": "sha256:" + "2" * 64}
+    response = await http.post(
+        "/api/v1/configs/check", json={"config": {"document": {"image": image}}}
+    )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert not preview["ok"]
+    assert preview["problems"][0]["path"] == "/config/document/image/digest"

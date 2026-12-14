@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 from app import plugins
 from app.api.v1 import ApiError
 from app.control.catalog_export import catalog_index
-from app.control.recipe.campaign import config_hash
 from app.control.recipe.importer import NotARecipe, parse
 from app.core import platform_settings
 from app.core.auth import Principal, get_principal
@@ -217,17 +216,13 @@ async def import_config(
         known = ["recipe", "command", "catalog", "live", *sorted(sources)]
         raise ApiError(422, "invalid", f"unknown source {kind!r}; known: {', '.join(known)}")
 
-    digest = config_hash(found.recipe, found.files)
-
     def _record(session: Session) -> tuple[ConfigRecord, bool]:
-        existed = session.execute(
-            select(ConfigRecord.id).where(ConfigRecord.config_hash == digest)
-        ).first() is not None
+        _, existing = ledger.identify(session, found.recipe, found.files)
         row = ledger.record(
             session, found.recipe, found.files, model=found.model, gpu_type=found.gpu_type,
             origin_kind=kind, origin_ref=found.origin_ref, actor=principal.actor,
         )
-        return row, existed
+        return row, existing is not None
 
     row, existed = await db.run_sync(_record)
     await db.commit()
@@ -310,7 +305,7 @@ def check(session: Session, ref: Any, cards: int | None = None) -> dict[str, Any
         "ok": not problems, "problems": problems, "cards": world, "engine": recipe.engine,
         "image": recipe.image, "flags": flags, "env": recipe.env(), "files": sorted(files),
         "commands": commands, "vocabulary": vocabulary_status,
-        "config_hash": config_hash(recipe, files),
+        "config_hash": ledger.identify(session, recipe, files)[0],
     }
 
 

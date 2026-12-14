@@ -4,11 +4,12 @@
 (an import, a Hub entry, a campaign's run) creates the row with the facets it
 knows; a later writer of the same configuration only fills facets that are
 still empty. The identity is `config_hash` (app/control/recipe/campaign.py):
-the recipe and the files the engine mounts, nothing else.
+the recipe, its explicit image pin and the files the engine mounts.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -61,6 +62,30 @@ def _gpus(recipe: Recipe) -> int:
         return recipe.gpus
 
 
+def identify(
+    session: Session, recipe: Recipe, files: dict[str, str] | None = None,
+) -> tuple[str, ConfigRecord | None]:
+    """Reuse legacy pins without letting a first import decide future hashes.
+
+    Old rows used the tag hash even when the launch specified a digest.
+    Only the stored recipe establishes intent. The image_digest facet may
+    describe a build observed later.
+    """
+    digest = config_hash(recipe, files)
+    row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+    if recipe.image_digest and row is None:
+        legacy = config_hash(recipe.model_copy(update={"image_digest": ""}), files)
+        old = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == legacy))
+        if old is not None and old.recipe.get("image_digest") == recipe.image_digest:
+            return legacy, old
+    elif row is not None and not recipe.image_digest and row.recipe.get("image_digest"):
+        # A historical pinned row occupies this unpinned ID. Leave all
+        # references to it intact and give new tag-only launches their own ID.
+        digest = "sha256:" + hashlib.sha256(f"{digest}\nimage_digest=".encode()).hexdigest()
+        row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+    return digest, row
+
+
 def record(
     session: Session,
     recipe: Recipe,
@@ -74,10 +99,7 @@ def record(
 ) -> ConfigRecord:
     """The config row for this recipe and files, created if it is new."""
     files = dict(files or {})
-    digest = config_hash(recipe, files)
-    row = session.execute(
-        select(ConfigRecord).where(ConfigRecord.config_hash == digest)
-    ).scalar_one_or_none()
+    digest, row = identify(session, recipe, files)
     if row is None:
         row = ConfigRecord(
             config_hash=digest,
@@ -98,18 +120,16 @@ def record(
             with session.begin_nested():
                 session.add(row)
         except IntegrityError:
-            # Another writer created it between our read and our insert.
-            row = session.execute(
-                select(ConfigRecord).where(ConfigRecord.config_hash == digest)
-            ).scalar_one()
+            # Another writer may have inserted the same launch concurrently.
+            row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+            if row is None:
+                raise
         else:
             return row
     if model and not row.model:
         row.model = model
     if gpu_type and not row.gpu_type:
         row.gpu_type = gpu_type
-    if recipe.image_digest and not row.image_digest:
-        row.image_digest = recipe.image_digest
     return row
 
 

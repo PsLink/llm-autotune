@@ -67,7 +67,7 @@ def build(session: Session, ref: Any, *, path: str = "/config") -> tuple[Recipe,
         if not isinstance(doc, dict):
             raise RefRefused(422, "invalid", "a document is an object", f"{path}/document")
         files = doc.get("files") or {}
-        if isinstance(files, list):
+        if not isinstance(files, dict):
             raise RefRefused(422, "invalid", "a document's files are {path: content} here "
                              "(the digests a config shows cannot be launched)",
                              f"{path}/document/files")
@@ -82,7 +82,13 @@ def build(session: Session, ref: Any, *, path: str = "/config") -> tuple[Recipe,
             raise RefRefused(422, "invalid", f"not a config document: {exc}",
                              f"{path}/document") from exc
         if isinstance(image, dict) and image.get("tag"):
-            recipe = with_image(recipe, str(image["tag"]))
+            tagged = with_image(recipe, str(image["tag"]))
+            if recipe.image_digest and tagged.image_digest not in ("", recipe.image_digest):
+                raise RefRefused(422, "invalid", "conflicting image digests",
+                                 f"{path}/document/image/digest")
+            recipe = tagged.model_copy(
+                update={"image_digest": recipe.image_digest or tagged.image_digest}
+            )
         return recipe, {str(k): str(v) for k, v in files.items()}, None
     if "from" in ref:
         base = _by_id(session, ref["from"], f"{path}/from")
@@ -98,6 +104,8 @@ def build(session: Session, ref: Any, *, path: str = "/config") -> tuple[Recipe,
         if ref.get("image"):
             recipe = with_image(recipe, str(ref["image"]))
         files = dict(base.files or {})
+        if not isinstance(ref.get("files") or {}, dict):
+            raise RefRefused(422, "invalid", "files must be an object", f"{path}/files")
         for name, content in (ref.get("files") or {}).items():
             if content is None:
                 files.pop(name, None)

@@ -25,6 +25,18 @@ objectives, the `defaultPolicies` (each only while no policy has its name),
 the platform's own cluster and its `local-cluster` machine (only while there
 are no clusters and no machines), and the screen benchmark on LLMBench.
 
+## Image pins and config IDs
+
+A new config with an explicit image digest includes that pin in its
+`config_hash`. Two builds published under the same tag can therefore be
+measured independently. Reimporting an existing pinned config reuses its
+original ID and hash. Existing jobs and measurements keep their references.
+
+If an older import stored only a tag in the launch recipe, reimport the
+pinned document to create a pinned config for future jobs. A digest observed
+at runtime does not retroactively pin the old recipe. Use the config ID or
+hash returned by the import or launch preview.
+
 ## Migrations
 
 Databases at `037_recipe_outputs` (Campaign) and `044_recipe_outputs`
