@@ -35,6 +35,9 @@
 #                      the LLM key) and its volume, in the same namespace. Off
 #                      unless asked for; re-run with it to add it to an
 #                      existing install.
+#   --full-permissions enable both --count-free-cards and --host-agents
+#   --no-count-free-cards / --no-host-agents
+#                      opt back out of either grant. Options apply in order.
 #   --yes              do not ask before acting on the cluster
 set -euo pipefail
 
@@ -50,8 +53,11 @@ while [ $# -gt 0 ]; do
     --namespace|-n) [ $# -ge 2 ] || die "--namespace needs a value"; ns=$2; shift ;;
     --out|-o) [ $# -ge 2 ] || die "--out needs a value"; out=$2; shift ;;
     --api-server) [ $# -ge 2 ] || die "--api-server needs a value"; api_server=${2%/}; shift ;;
+    --full-permissions) free_cards=1; agents=1 ;;
     --count-free-cards) free_cards=1 ;;
+    --no-count-free-cards) free_cards=0 ;;
     --host-agents) agents=1 ;;
+    --no-host-agents) agents=0 ;;
     --yes|-y) yes=1 ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
