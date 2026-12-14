@@ -293,3 +293,15 @@ def test_upgrading_preserves_an_existing_pinned_config_id_and_its_measurements(d
     assert ledger.record(db, RECIPE).id == plain.id
     assert original.config_hash == RECIPE.hash()
     assert original.recipe["image_digest"] == pinned.image_digest
+
+
+async def test_conflicting_digest_spellings_are_rejected_during_preview(stack):
+    http, _ = stack
+    image = {"tag": "repo:v1@sha256:" + "1" * 64, "digest": "sha256:" + "2" * 64}
+    response = await http.post(
+        "/api/v1/configs/check", json={"config": {"document": {"image": image}}}
+    )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert not preview["ok"]
+    assert preview["problems"][0]["path"] == "/config/document/image/digest"
