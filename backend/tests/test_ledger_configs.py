@@ -258,3 +258,24 @@ async def test_a_plugin_adds_an_import_source(stack, monkeypatch):
     assert ok.status_code == 200, ok.text
     assert ok.json()["config"]["origin"] == {"kind": "hub_entry", "ref": "entry 7"}
     assert refused.status_code == 422 and refused.json()["error"]["message"] == "no entry 7"
+
+
+@pytest.mark.parametrize("first", ["", "sha256:" + "a" * 64])
+def test_an_image_pin_survives_same_tag_reimports_and_document_round_trips(db, first):
+    from app.api.v1.configs import check
+    from app.ledger import refs
+
+    pins = ["", "sha256:" + "a" * 64, "sha256:" + "b" * 64]
+    records = {}
+    for pin in (first, *pins):
+        recipe = RECIPE.model_copy(update={"image_digest": pin})
+        row = ledger.record(db, recipe)
+        assert row.recipe["image_digest"] == pin
+        assert records.setdefault(pin, row.id) == row.id
+        doc = ledger.document(row)
+        ref = {"document": doc}
+        assert check(db, ref)["config_hash"] == row.config_hash
+        assert refs.resolve(db, ref).id == row.id
+    assert len(set(records.values())) == 3
+    for pin, ident in records.items():
+        assert db.get(ConfigRecord, ident).recipe["image_digest"] == pin

@@ -82,7 +82,13 @@ def build(session: Session, ref: Any, *, path: str = "/config") -> tuple[Recipe,
             raise RefRefused(422, "invalid", f"not a config document: {exc}",
                              f"{path}/document") from exc
         if isinstance(image, dict) and image.get("tag"):
-            recipe = with_image(recipe, str(image["tag"]))
+            tagged = with_image(recipe, str(image["tag"]))
+            if recipe.image_digest and tagged.image_digest not in ("", recipe.image_digest):
+                raise RefRefused(422, "invalid", "conflicting image digests",
+                                 f"{path}/document/image/digest")
+            recipe = tagged.model_copy(
+                update={"image_digest": recipe.image_digest or tagged.image_digest}
+            )
         return recipe, {str(k): str(v) for k, v in files.items()}, None
     if "from" in ref:
         base = _by_id(session, ref["from"], f"{path}/from")

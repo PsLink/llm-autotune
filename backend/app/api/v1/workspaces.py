@@ -561,8 +561,15 @@ def _deployment(session: Session, ws: Workspace, deployment_id: str) -> Job:
 # -- workspace engine references and launch preview ----------------------------------
 
 
-def _engine_input(session, workspace_id, principal, base, image, deployment):
+def _with_target(session: Session, workspace_id: int, principal: Principal) -> Workspace:
     ws = _visible(session, workspace_id, principal)
+    if ws.target_id is None:
+        raise ApiError(409, "state_conflict", "Setup has not created the workspace target yet")
+    return ws
+
+
+def _engine_input(session, workspace_id, principal, base, image, deployment):
+    ws = _with_target(session, workspace_id, principal)
     job = _deployment(session, ws, deployment) if deployment else None
     try:
         recipe, mounted = engines.resolve(session, ws, base, image, job)
@@ -628,13 +635,13 @@ async def workspace_check(workspace_id: int, body: dict[str, Any] = Body(...),
                           db: AsyncSession = Depends(get_async_session),
                           principal: Principal = Depends(get_principal)):
     from app.api.v1 import configs
-    from app.control.recipe.campaign import config_hash
     from app.control.recipe.shape import shape
+    from app.ledger import configs as ledger
     from app.ledger import refs
     from app.workspaces import preflight
 
     def preview(session: Session):
-        ws = _visible(session, workspace_id, principal)
+        ws = _with_target(session, workspace_id, principal)
         ref = body.get("config")
         try:
             recipe, files, row = refs.build(session, ref)
@@ -650,7 +657,8 @@ async def workspace_check(workspace_id: int, body: dict[str, Any] = Body(...),
                 raise core.WorkspaceRefused(f"expected {count} cards")
             return {"ok": True, "problems": [], "cards": count, "image": recipe.image,
                     "engine": recipe.engine, "flags": recipe.flags(), "env": recipe.env(),
-                    "files": sorted(files), "config_hash": config_hash(recipe, files), **details}
+                    "files": sorted(files),
+                    "config_hash": ledger.identify(session, recipe, files)[0], **details}
         except refs.RefRefused as exc:
             return {"ok": False, "problems": [{"path": exc.path, "message": str(exc)}]}
         except core.WorkspaceRefused as exc:
@@ -881,7 +889,7 @@ async def workspace_directions(workspace_id: int, image: str | None = None,
                                principal: Principal = Depends(get_principal)):
     try:
         return await db.run_sync(
-            lambda s: insights.directions(s, _visible(s, workspace_id, principal), image))
+            lambda s: insights.directions(s, _with_target(s, workspace_id, principal), image))
     except core.WorkspaceRefused as exc:
         raise _refused(exc) from exc
 
@@ -897,7 +905,7 @@ async def classify_directions(workspace_id: int, body: dict[str, Any] = Body(...
                        [{"path": "/directions", "message": "expected an object of strings"}])
 
     def _save(session: Session) -> dict[str, Any]:
-        ws = _visible(session, workspace_id, principal)
+        ws = _with_target(session, workspace_id, principal)
         image = body.get("image") or insights.image_of(
             session.get(ConfigRecord, int(ws.search["start"])))
         try:

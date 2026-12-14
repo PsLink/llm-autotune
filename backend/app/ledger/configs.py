@@ -9,6 +9,7 @@ the recipe and the files the engine mounts, nothing else.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -61,6 +62,24 @@ def _gpus(recipe: Recipe) -> int:
         return recipe.gpus
 
 
+def identify(
+    session: Session, recipe: Recipe, files: dict[str, str] | None = None,
+) -> tuple[str, ConfigRecord | None]:
+    """Keep existing config IDs and split only conflicting launch requirements.
+
+    The recipe hash groups builds of a tag. Reusing a record with a different
+    pin would silently change what a queued job launches. Compare the saved
+    recipe, since the image_digest facet may just describe an observed build.
+    """
+    digest = config_hash(recipe, files)
+    row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+    if row is not None and (row.recipe.get("image_digest") or "") != recipe.image_digest:
+        key = f"{digest}\nimage_digest={recipe.image_digest}"
+        digest = "sha256:" + hashlib.sha256(key.encode()).hexdigest()
+        row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+    return digest, row
+
+
 def record(
     session: Session,
     recipe: Recipe,
@@ -74,11 +93,8 @@ def record(
 ) -> ConfigRecord:
     """The config row for this recipe and files, created if it is new."""
     files = dict(files or {})
-    digest = config_hash(recipe, files)
-    row = session.execute(
-        select(ConfigRecord).where(ConfigRecord.config_hash == digest)
-    ).scalar_one_or_none()
-    if row is None:
+    digest, row = identify(session, recipe, files)
+    while row is None:
         row = ConfigRecord(
             config_hash=digest,
             schema=SCHEMA,
@@ -98,18 +114,17 @@ def record(
             with session.begin_nested():
                 session.add(row)
         except IntegrityError:
-            # Another writer created it between our read and our insert.
-            row = session.execute(
-                select(ConfigRecord).where(ConfigRecord.config_hash == digest)
-            ).scalar_one()
+            # A concurrent first writer may have requested a different pin.
+            other, row = identify(session, recipe, files)
+            if row is None and other == digest:
+                raise
+            digest = other
         else:
             return row
     if model and not row.model:
         row.model = model
     if gpu_type and not row.gpu_type:
         row.gpu_type = gpu_type
-    if recipe.image_digest and not row.image_digest:
-        row.image_digest = recipe.image_digest
     return row
 
 

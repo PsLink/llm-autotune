@@ -259,7 +259,15 @@ async def test_wrong_runtime_blocks_bench(stack, monkeypatch, snapshot, message)
     recipe = from_fields(
         engine="vllm", image=f"vllm:npu@{DIGEST}", served_model_name="qwen", engine_args={"tp": 2}
     )
+    # A previous import of the same tag must not silently unpin this launch.
+    with stack[2]() as session:
+        plain = ledger.record(session, recipe.model_copy(update={"image_digest": ""}))
+        session.commit()
+        plain_id = plain.id
     base, configs = await ascend_workspace(stack, recipe=recipe)
+    assert configs[0] != str(plain_id)
+    info = (await http.get(base + "/engine/context")).json()
+    assert info["image_digest"] == DIGEST and info["digest_source"] == "recipe"
     monkeypatch.setattr(sup.driver, "environment", lambda _handle: snapshot)
     await http.post(base + "/confirm")
     _ticks(sup, 1)

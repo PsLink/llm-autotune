@@ -176,7 +176,15 @@ async def test_setup_builds_a_ready_workspace_from_a_replica(stack, _llmbench): 
     assert ws["status"] == "draft" and ws["target"] is None
     assert ws["search"]["start"] == {"live": {"endpoint": endpoint}}
 
+    async def engine_waits_for_target():
+        for route in ("engine/context", "engine/vocabulary", "insights/directions"):
+            response = await http.get(f"/workspaces/{wid}/{route}")
+            assert response.status_code == 409, response.text
+            assert response.json()["error"]["code"] == "state_conflict"
+
+    await engine_waits_for_target()
     _ticks(sup, 1)  # S1 done, S2 sampling
+    await engine_waits_for_target()
     setup = (await http.get(f"/workspaces/{wid}/setup")).json()
     steps = {s["step"]: s for s in setup["steps"]}
     assert steps["start_config"]["status"] == "done"
