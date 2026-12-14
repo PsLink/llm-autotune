@@ -4,7 +4,7 @@
 (an import, a Hub entry, a campaign's run) creates the row with the facets it
 knows; a later writer of the same configuration only fills facets that are
 still empty. The identity is `config_hash` (app/control/recipe/campaign.py):
-the recipe and the files the engine mounts, nothing else.
+the recipe, its explicit image pin and the files the engine mounts.
 """
 
 from __future__ import annotations
@@ -65,17 +65,23 @@ def _gpus(recipe: Recipe) -> int:
 def identify(
     session: Session, recipe: Recipe, files: dict[str, str] | None = None,
 ) -> tuple[str, ConfigRecord | None]:
-    """Keep existing config IDs and split only conflicting launch requirements.
+    """Reuse legacy pins without letting a first import decide future hashes.
 
-    The recipe hash groups builds of a tag. Reusing a record with a different
-    pin would silently change what a queued job launches. Compare the saved
-    recipe, since the image_digest facet may just describe an observed build.
+    Old rows used the tag hash even when the launch specified a digest.
+    Only the stored recipe establishes intent. The image_digest facet may
+    describe a build observed later.
     """
     digest = config_hash(recipe, files)
     row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
-    if row is not None and (row.recipe.get("image_digest") or "") != recipe.image_digest:
-        key = f"{digest}\nimage_digest={recipe.image_digest}"
-        digest = "sha256:" + hashlib.sha256(key.encode()).hexdigest()
+    if recipe.image_digest and row is None:
+        legacy = config_hash(recipe.model_copy(update={"image_digest": ""}), files)
+        old = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == legacy))
+        if old is not None and old.recipe.get("image_digest") == recipe.image_digest:
+            return legacy, old
+    elif row is not None and not recipe.image_digest and row.recipe.get("image_digest"):
+        # A historical pinned row occupies this unpinned ID. Leave all
+        # references to it intact and give new tag-only launches their own ID.
+        digest = "sha256:" + hashlib.sha256(f"{digest}\nimage_digest=".encode()).hexdigest()
         row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
     return digest, row
 
@@ -94,7 +100,7 @@ def record(
     """The config row for this recipe and files, created if it is new."""
     files = dict(files or {})
     digest, row = identify(session, recipe, files)
-    while row is None:
+    if row is None:
         row = ConfigRecord(
             config_hash=digest,
             schema=SCHEMA,
@@ -114,11 +120,10 @@ def record(
             with session.begin_nested():
                 session.add(row)
         except IntegrityError:
-            # A concurrent first writer may have requested a different pin.
-            other, row = identify(session, recipe, files)
-            if row is None and other == digest:
+            # Another writer may have inserted the same launch concurrently.
+            row = session.scalar(select(ConfigRecord).where(ConfigRecord.config_hash == digest))
+            if row is None:
                 raise
-            digest = other
         else:
             return row
     if model and not row.model:

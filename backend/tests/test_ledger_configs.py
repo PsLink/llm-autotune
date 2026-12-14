@@ -271,6 +271,7 @@ def test_an_image_pin_survives_same_tag_reimports_and_document_round_trips(db, f
         recipe = RECIPE.model_copy(update={"image_digest": pin})
         row = ledger.record(db, recipe)
         assert row.recipe["image_digest"] == pin
+        assert row.config_hash == config_hash(recipe)
         assert records.setdefault(pin, row.id) == row.id
         doc = ledger.document(row)
         ref = {"document": doc}
@@ -279,3 +280,16 @@ def test_an_image_pin_survives_same_tag_reimports_and_document_round_trips(db, f
     assert len(set(records.values())) == 3
     for pin, ident in records.items():
         assert db.get(ConfigRecord, ident).recipe["image_digest"] == pin
+
+
+def test_upgrading_preserves_an_existing_pinned_config_id_and_its_measurements(db):
+    pinned = RECIPE.model_copy(update={"image_digest": "sha256:" + "d" * 64})
+    original = ledger.record(db, pinned)
+    original.config_hash = RECIPE.hash()  # recorded before pins were distinguished
+    db.commit()
+    assert ledger.record(db, pinned).id == original.id
+    plain = ledger.record(db, RECIPE)
+    assert plain.id != original.id and not plain.recipe["image_digest"]
+    assert ledger.record(db, RECIPE).id == plain.id
+    assert original.config_hash == RECIPE.hash()
+    assert original.recipe["image_digest"] == pinned.image_digest
