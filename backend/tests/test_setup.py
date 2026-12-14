@@ -261,6 +261,8 @@ async def test_a_failed_step_says_why_and_runs_again(stack):  # noqa: F811
     assert steps["start_config"]["status"] == "failed"
     assert "SGLang 0.5.23" in steps["start_config"]["message"], "no recorded image runs it"
     assert steps["workload"]["status"] == "pending", "the steps after a failed one wait"
+    jobs = await http.get(f"/workspaces/{wid}/jobs")
+    assert jobs.status_code == 200 and jobs.json()["items"] == [], "no target or jobs yet"
     _vocabulary(factory)
     again = await http.post(f"/workspaces/{wid}/setup", json={})
     assert again.status_code == 202
