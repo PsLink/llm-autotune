@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+
+import pytest
+
 from app.workspaces import artifacts
+from app.workspaces.core import WorkspaceRefused
 from tests.test_workspace_thread import _running
 from tests.test_workspaces import stack  # noqa: F401
 
@@ -74,11 +79,8 @@ async def test_artifact_guardrails_reject_bad_names_types_and_sizes(stack, monke
 
     # Bad names (both direct validator check and encoded over HTTP).
     for bad in ("..secret", "a/../b", "bad name.txt", "sub//file.txt", "/abs.txt"):
-        try:
+        with pytest.raises(WorkspaceRefused):
             artifacts.validate_name(bad)
-            raise AssertionError(f"expected validate_name({bad!r}) to raise")
-        except Exception:
-            pass
     for bad in ("..secret", "a/%2e%2e/b", "bad%20name.txt", "sub//file.txt"):
         r = await http.put(f"{base}/{bad}", content=b"x",
                            headers={**agent, "Content-Type": "text/plain"})
@@ -106,3 +108,25 @@ async def test_artifact_guardrails_reject_bad_names_types_and_sizes(stack, monke
     # Replacing a.txt with 90 bytes stays within quota.
     assert (await http.put(f"{base}/a.txt", content=b"a" * 90,
                            headers={**agent, "Content-Type": "text/plain"})).status_code == 200
+
+
+async def test_chunked_upload_stops_at_the_limit_and_preserves_the_file(
+    stack, monkeypatch  # noqa: F811
+):
+    http, sup, _, configs = stack
+    wid, agent = await _running(http, sup, configs)
+    path = f"/workspaces/{wid}/artifacts/plot.png"
+    headers = {**agent, "Content-Type": "image/png"}
+    png = b"\x89PNG\r\n\x1a\n\x00\xff"
+    monkeypatch.setattr(artifacts, "MAX_ARTIFACT_BYTES", len(png))
+    saved = await http.put(path, content=png, headers=headers)
+    assert saved.json()["sha256"] == hashlib.sha256(png).hexdigest()
+
+    async def chunks():
+        yield png
+        yield b"x"
+        pytest.fail("request consumed data beyond the limit")
+
+    rejected = await http.put(path, content=chunks(), headers=headers)
+    assert rejected.status_code == 413
+    assert (await http.get(path)).content == png

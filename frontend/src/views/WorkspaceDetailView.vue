@@ -47,6 +47,8 @@ const error = ref('')
 const artifacts = ref<ArtifactMeta[]>([])
 const selectedName = ref('')
 const artifactText = ref('')
+const artifactBody = ref<Blob | null>(null)
+let artifactRequest = 0
 const artifactLoading = ref(false)
 const lastSha = ref('')
 
@@ -67,7 +69,7 @@ let timer: number | null = null
 const selectedMeta = computed(() => artifacts.value.find((a) => a.name === selectedName.value) ?? null)
 const isHtml = computed(() => (selectedMeta.value?.content_type ?? '').toLowerCase().startsWith('text/html'))
 const isHosted = computed(() => workspace.value?.agent?.hosting === 'hosted')
-const isActive = computed(() => ['running', 'provisioning', 'queued', 'stopping'].includes(workspace.value?.status ?? ''))
+const isActive = computed(() => ['draft', 'waiting', 'running', 'stopping'].includes(workspace.value?.status ?? ''))
 
 function encodeArtifactPath(name: string): string {
   return name.split('/').map(encodeURIComponent).join('/')
@@ -94,15 +96,14 @@ async function loadArtifacts(forceBody = false) {
     if (!selectedName.value || !list.some((a) => a.name === selectedName.value)) {
       const preferred = list.find((a) => a.name === 'transcript.html') ?? list[0]
       selectedName.value = preferred?.name ?? ''
-      lastSha.value = ''
+      // The selection watcher loads the initial body.
+      return
     }
     if (selectedName.value) {
       const meta = list.find((a) => a.name === selectedName.value)
       if (forceBody || !meta || meta.sha256 !== lastSha.value) {
         await loadArtifactBody(selectedName.value, meta?.sha256 ?? '')
       }
-    } else {
-      artifactText.value = ''
     }
   } catch {
     // keep existing state on transient poll error
@@ -110,16 +111,20 @@ async function loadArtifacts(forceBody = false) {
 }
 
 async function loadArtifactBody(name: string, sha = '') {
+  const request = ++artifactRequest
   artifactLoading.value = true
   try {
-    const { data } = await api.get(
+    const { data } = await api.get<Blob>(
       `/v1/workspaces/${encodeURIComponent(workspaceId.value)}/artifacts/${encodeArtifactPath(name)}`,
-      { responseType: 'text' },
+      { responseType: 'blob' },
     )
-    artifactText.value = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+    const text = /^(text\/|application\/json|image\/svg)/i.test(data.type) ? await data.text() : ''
+    if (request !== artifactRequest || selectedName.value !== name) return
+    artifactBody.value = data
+    artifactText.value = text
     lastSha.value = sha
   } finally {
-    artifactLoading.value = false
+    if (request === artifactRequest) artifactLoading.value = false
   }
 }
 
@@ -205,9 +210,8 @@ async function refreshCurrentTab() {
 }
 
 function downloadArtifact() {
-  if (!selectedMeta.value) return
-  const blob = new Blob([artifactText.value], { type: selectedMeta.value.content_type })
-  const url = URL.createObjectURL(blob)
+  if (!selectedMeta.value || !artifactBody.value) return
+  const url = URL.createObjectURL(artifactBody.value)
   const a = document.createElement('a')
   a.href = url
   a.download = selectedMeta.value.name.split('/').pop() || 'artifact'
@@ -221,10 +225,19 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`
 }
 
-watch(selectedName, (name) => {
+watch(selectedName, async (name) => {
+  ++artifactRequest
+  artifactBody.value = null
+  artifactText.value = ''
+  lastSha.value = ''
+  artifactLoading.value = false
   if (!name) return
   const meta = artifacts.value.find((a) => a.name === name)
-  loadArtifactBody(name, meta?.sha256 ?? '')
+  try {
+    await loadArtifactBody(name, meta?.sha256 ?? '')
+  } catch (err: any) {
+    if (name === selectedName.value) ElMessage.error(err.message)
+  }
 })
 
 watch(tab, () => {
@@ -286,7 +299,7 @@ onBeforeUnmount(() => {
           {{ t('workspaces.resume') }}
         </el-button>
         <el-button
-          v-if="['running', 'paused', 'queued', 'provisioning'].includes(workspace?.status ?? '')"
+          v-if="['ready', 'waiting', 'running', 'paused', 'draft'].includes(workspace?.status ?? '')"
           type="danger"
           plain
           size="small"
@@ -328,7 +341,7 @@ onBeforeUnmount(() => {
                 {{ a.name }} ({{ formatBytes(a.size) }})
               </el-radio-button>
             </el-radio-group>
-            <el-button v-if="selectedMeta" size="small" @click="downloadArtifact">
+            <el-button v-if="selectedMeta" :disabled="!artifactBody || artifactLoading" size="small" @click="downloadArtifact">
               {{ t('workspaces.download') }}
             </el-button>
           </div>
@@ -341,7 +354,7 @@ onBeforeUnmount(() => {
               class="artifact-frame"
               :title="selectedName"
             />
-            <pre v-else class="artifact-pre">{{ artifactText }}</pre>
+            <pre v-else class="artifact-pre">{{ artifactText || selectedMeta?.content_type }}</pre>
           </div>
         </div>
       </el-tab-pane>

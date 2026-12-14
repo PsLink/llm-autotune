@@ -78,6 +78,16 @@ def _meta(row: WorkspaceArtifact) -> dict[str, Any]:
     }
 
 
+def check_size(size: int) -> None:
+    if size > MAX_ARTIFACT_BYTES:
+        raise WorkspaceRefused(
+            f"artifact exceeds {MAX_ARTIFACT_BYTES // (1024 * 1024)} MiB limit",
+            [{"path": "/body", "message": f"max {MAX_ARTIFACT_BYTES} bytes"}],
+            code="payload_too_large",
+            status=413,
+        )
+
+
 def put(
     session: Session,
     ws: Workspace,
@@ -88,14 +98,11 @@ def put(
     clean_name = validate_name(name)
     clean_ct = normalize_content_type(content_type)
     size = len(raw)
-    if size > MAX_ARTIFACT_BYTES:
-        raise WorkspaceRefused(
-            f"artifact exceeds {MAX_ARTIFACT_BYTES // (1024 * 1024)} MiB limit",
-            [{"path": "/body", "message": f"max {MAX_ARTIFACT_BYTES} bytes"}],
-            code="payload_too_large",
-            status=413,
-        )
+    check_size(size)
 
+    # Serialize quota checks on the parent, including two first uploads with
+    # different names. The transaction holds the lock through the write.
+    session.execute(select(Workspace.id).where(Workspace.id == ws.id).with_for_update()).one()
     existing = session.scalars(
         select(WorkspaceArtifact).where(
             WorkspaceArtifact.workspace_id == ws.id,

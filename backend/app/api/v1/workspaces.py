@@ -1093,13 +1093,19 @@ async def put_artifact(workspace_id: int, name: str, request: Request,
                        db: AsyncSession = Depends(get_async_session),
                        principal: Principal = Depends(get_principal)):
     _agent_only(principal, workspace_id)
-    raw = await request.body()
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            artifacts.check_size(len(raw) + len(chunk))
+            raw.extend(chunk)
+    except core.WorkspaceRefused as exc:
+        raise _refused(exc) from exc
     content_type = request.headers.get("content-type", "application/octet-stream")
 
     def _put(session: Session) -> dict[str, Any]:
         ws = _visible(session, workspace_id, principal)
         try:
-            return artifacts.put(session, ws, name, raw, content_type)
+            return artifacts.put(session, ws, name, bytes(raw), content_type)
         except core.WorkspaceRefused as exc:
             raise _refused(exc) from exc
 

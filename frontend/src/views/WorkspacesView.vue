@@ -42,7 +42,7 @@ function trackLabel(w: WorkspaceItem): string {
 
 function statusType(status: string): 'success' | 'warning' | 'danger' | 'info' {
   if (status === 'running') return 'success'
-  if (status === 'ready' || status === 'queued' || status === 'provisioning') return 'warning'
+  if (status === 'ready' || status === 'waiting') return 'warning'
   if (status === 'failed') return 'danger'
   return 'info'
 }
