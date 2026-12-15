@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.machines import CAMPAIGN_STATES_HOLDING_A_MACHINE
 from app.control.launch import MachineInfo, get_driver
 from app.control.launch import preflight as pf
 from app.control.orchestrator.groups import (
@@ -36,7 +37,6 @@ from app.db.base import get_async_session, sync_session_factory
 from app.db.models import (
     TERMINAL_RUN_STATES,
     Campaign,
-    CampaignStatus,
     Event,
     LeaseState,
     Machine,
@@ -452,15 +452,16 @@ async def delete_group(
         await session.execute(
             select(Campaign.name).where(
                 Campaign.node_group == group.name,
-                Campaign.status != CampaignStatus.DONE.value,
+                Campaign.status.in_(CAMPAIGN_STATES_HOLDING_A_MACHINE),
             )
         )
     ).scalars().all()
     if pinned:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"cannot remove {group.name}: {len(pinned)} active/draft campaign(s) "
-            f"deploy across it ({', '.join(pinned)}). Unpin them first.",
+            f"cannot remove {group.name}: {len(pinned)} running or scheduled "
+            f"campaign(s) deploy across it ({', '.join(pinned)}). "
+            "Pause or finish them first.",
         )
     live = (
         await session.execute(
