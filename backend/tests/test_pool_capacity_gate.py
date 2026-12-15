@@ -416,3 +416,75 @@ def test_supervisor_keeps_run_pending_then_submits_after_capacity_returns():
         run = session.get(Run, run_id)
         assert run.status == RunStatus.LAUNCHING and run.waiting_reason == ""
     assert [obj["kind"] for obj in driver.api.applied] == ["Deployment", "Service"]
+
+
+@pytest.mark.parametrize("transport", ["client", "kubectl"])
+def test_missing_hami_inventory_counts_only_pool_nodes_and_unfinished_pods(transport):
+    from unittest.mock import Mock
+
+    from kubernetes.client.rest import ApiException
+
+    from app.control.launch.k8s_api import HAMI_DEVICES, ClientApi, KubectlApi
+
+    pool = "hami-4pd-wrb9j"
+    resource = "huawei.com/Ascend910B4-1"
+    driver, api = llmsvc._driver(
+        k8s_gpu_request_resource=resource,
+        k8s_pod_annotations=f"hami.io/resource-pool={pool},hami.io/compute-mode=whole",
+        k8s_scheduler_name="hami-scheduler",
+    )
+    spec = llmsvc._spec(engine_args={"tp": 8})
+    api.nodes = [node(name, 8, resource) for name in ("a", "b", "c")]
+    api.nodes[1]["metadata"]["labels"]["compute.rise.io/pool"] = "other"
+    if transport == "client":
+        inventory = ClientApi(driver.settings)
+        inventory._core = Mock()
+        inventory._ApiException = ApiException
+        inventory._custom = Mock()
+        failure = inventory._custom.list_cluster_custom_object
+        failure.side_effect = ApiException(status=403, reason="Forbidden")
+    else:
+        inventory = KubectlApi(driver.settings)
+        inventory._run = Mock(return_value=Mock(returncode=1, stderr="Forbidden"))
+    original = api.list
+    api.list = lambda kind, label_selector="": (
+        inventory.list(kind) if kind == HAMI_DEVICES else original(kind, label_selector)
+    )
+    api.list_cluster_pods = Mock(return_value=[])
+    with pytest.raises(LaunchDeferred, match="GPUDevice inventory is unavailable"):
+        driver.launch_nodes(spec)
+    if transport == "client":
+        failure.side_effect = ApiException(status=404, reason="Not Found")
+    else:
+        inventory._run.return_value.stderr = (
+            'error: the server doesn\'t have a resource type "gpudevices"'
+        )
+    with pytest.raises(LaunchDeferred, match="no Ready"):
+        driver.launch_nodes(spec)
+    api.nodes[0]["metadata"]["labels"]["compute.rise.io/pool"] = pool
+    api.list_cluster_pods.side_effect = TimeoutError("timeout")
+    with pytest.raises(LaunchDeferred, match="pod occupancy is unavailable"):
+        driver.launch_nodes(spec)
+    api.list_cluster_pods.side_effect = None
+    pods = [{"spec": {"nodeName": "a", "containers": [
+        {"resources": {"requests": {resource: 1}}}
+    ]}}]
+    api.list_cluster_pods.return_value = pods
+    with pytest.raises(LaunchDeferred, match="at most 7 free"):
+        driver.launch_nodes(spec)
+    assert not api.applied
+    if transport == "client":
+        inventory._core.list_pod_for_all_namespaces.side_effect = ApiException(
+            status=403, reason="Forbidden",
+        )
+    else:
+        missing = inventory._run.return_value
+        denied = Mock(returncode=1, stderr="Error from server (Forbidden): pods is forbidden")
+        inventory._run.side_effect = lambda args: denied if args[1] == "pods" else missing
+    api.list_cluster_pods = inventory.list_cluster_pods
+    api.nodes[0]["status"]["allocatable"][resource] = "7"
+    with pytest.raises(LaunchDeferred, match="at most 7 free"):
+        driver.launch_nodes(spec)
+    api.nodes[0]["status"]["allocatable"][resource] = "8"
+    driver.launch_nodes(spec)
+    assert [obj["kind"] for obj in api.applied] == ["LLMService"]

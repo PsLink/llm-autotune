@@ -89,6 +89,14 @@ class K8sError(RuntimeError):
     driver's timeouts."""
 
 
+class K8sForbidden(K8sError):
+    """The service account lacks permission for this request."""
+
+
+class HamiInventoryMissing(K8sError):
+    """The cluster does not serve the GPUDevice collection."""
+
+
 def port_taken(error: object) -> bool:
     """A Service refused for a NodePort that another Service already holds,
     in any namespace: the cluster says so in these words, whoever holds it."""
@@ -274,6 +282,12 @@ class KubectlApi(K8sApi):
             args += ["-l", label_selector]
         result = self._run(args)
         if result.returncode != 0:
+            if resource == HAMI_DEVICES and (
+                f'the server doesn\'t have a resource type "{HAMI_DEVICES}"' in result.stderr
+                or 'the server doesn\'t have a resource type "gpudevices"' in result.stderr
+                or "Error from server (NotFound)" in result.stderr
+            ):
+                raise HamiInventoryMissing(result.stderr.strip())
             raise K8sError(f"kubectl get {resource} failed: {result.stderr.strip()[:500]}")
         try:
             return json.loads(result.stdout).get("items", [])
@@ -286,7 +300,8 @@ class KubectlApi(K8sApi):
             "--field-selector", _UNFINISHED_PODS,
         ])
         if result.returncode != 0:
-            raise K8sError(f"kubectl get pods -A failed: {result.stderr.strip()[:500]}")
+            error = K8sForbidden if "Error from server (Forbidden)" in result.stderr else K8sError
+            raise error(f"kubectl get pods -A failed: {result.stderr.strip()[:500]}")
         try:
             return json.loads(result.stdout).get("items", [])
         except (json.JSONDecodeError, AttributeError):
@@ -685,6 +700,8 @@ class ClientApi(K8sApi):
             else:
                 raise K8sError(f"client list of '{resource}' is not supported")
         except self._ApiException as exc:
+            if resource == HAMI_DEVICES and exc.status == 404:
+                raise HamiInventoryMissing(exc.reason) from exc
             raise K8sError(f"client list {resource} failed: {exc.reason}") from exc
         return [self._sanitize(item) for item in resp.items]
 
@@ -693,7 +710,8 @@ class ClientApi(K8sApi):
         try:
             resp = self._core.list_pod_for_all_namespaces(field_selector=_UNFINISHED_PODS)
         except self._ApiException as exc:
-            raise K8sError(f"client list pods in all namespaces failed: {exc.reason}") from exc
+            error = K8sForbidden if exc.status == 403 else K8sError
+            raise error(f"client list pods in all namespaces failed: {exc.reason}") from exc
         return [self._sanitize(item) for item in resp.items]
 
     def can_i(self, verb: str, resource: str, group: str = "") -> bool | None:

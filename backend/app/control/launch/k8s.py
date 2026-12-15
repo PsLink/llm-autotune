@@ -64,7 +64,15 @@ from app.control.launch.base import (
 )
 from app.control.launch.clusters import K8sClusterSettings, as_cluster, resolve_cluster
 from app.control.launch.failures import NO_MATCHING_NODE, TRANSIENT_PLACEMENT_FAILURES
-from app.control.launch.k8s_api import HAMI_DEVICES, K8sApi, K8sError, get_k8s_api, port_taken
+from app.control.launch.k8s_api import (
+    HAMI_DEVICES,
+    HamiInventoryMissing,
+    K8sApi,
+    K8sError,
+    K8sForbidden,
+    get_k8s_api,
+    port_taken,
+)
 from app.control.launch.locality import ANOTHER_CLUSTER, same_cluster, unreachable_by_name
 from app.core.config import Settings, get_settings
 from app.hardware import normalize_gpu_type
@@ -1166,9 +1174,19 @@ class K8sDriver(DeploymentDriver):
             ready = [n for n in nodes if _node_takes_pods(n, self.settings)]
             held: dict[str, int] = {}
             unbound = 0
+            by_node = None
             if whole_pool and ready:
                 reading = "GPUDevice inventory"
-                by_node = self._free_whole_cards(whole_pool)
+                try:
+                    by_node = self._free_whole_cards(whole_pool)
+                except HamiInventoryMissing:
+                    # Without per-device ownership only explicitly labelled nodes qualify.
+                    ready = [
+                        n for n in ready
+                        if (n["metadata"].get("labels") or {}).get("compute.rise.io/pool")
+                        == whole_pool
+                    ]
+            if by_node is not None:
                 free = [min(_node_gpu_count(n, resource), by_node.get(_node_name(n), 0))
                         for n in ready]
                 try:
@@ -1180,7 +1198,15 @@ class K8sDriver(DeploymentDriver):
                     )
             else:
                 if ready:
-                    held, unbound = self._pod_gpu_holds(resource, ready)
+                    reading = "pod occupancy"
+                    try:
+                        held, unbound = self._pod_gpu_holds(resource, ready, whole_pool=whole_pool)
+                    except K8sForbidden:
+                        # Allocatable is only an upper bound. Still check fit and quota.
+                        logger.warning(
+                            "Run %s: pod listing forbidden for %s, scheduler will check occupancy",
+                            spec.run_id, pool,
+                        )
                 free = [max(0, _node_gpu_count(n, resource) - held.get(_node_name(n), 0))
                         for n in ready]
         except Exception as exc:

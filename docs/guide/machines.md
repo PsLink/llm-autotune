@@ -112,7 +112,14 @@ For LLMService whole-card runs, the worker reads the effective chart values for 
 It intersects the node selector with the physical devices assigned to that pool in
 `gpudevices.resource.hami.io` (`v1alpha1`), counting discovered, healthy devices
 without allocations. A pending pod that explicitly names a different pool does not
-hold up submission. If the inventory or candidate nodes cannot be read, the Run stays
+hold up submission. When the GPUDevice API is absent (404), the worker considers only
+nodes labelled `compute.rise.io/pool` with the requested pool name. It estimates free
+cards from node allocatable capacity and unfinished pods across all namespaces.
+This estimate cannot distinguish per-device reservations or pools sharing a node.
+If cluster-wide pod listing is forbidden, the worker still checks pool labels,
+node capacity and namespace quota, leaving actual occupancy to the scheduler.
+Without a matching labelled node, the Run stays **Pending**.
+An empty inventory means zero available cards. For other inventory or node read errors, the Run stays
 **Pending** and its waiting reason shows the read error. The `gpuCluster.countFreeCards`
 Helm setting and `gpu-cluster.sh --count-free-cards` grant inventory and cluster-wide pod
 reads. Ordinary node pools use unfinished pods across all namespaces to estimate
