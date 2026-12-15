@@ -2297,3 +2297,89 @@ async def test_scan_rejects_impossible_ranges_and_combined_workloads(stack):
             "name": "bad scan", "image": IMAGE, "engine_args": {"tp": 2}, "bfcl_sweep": scan,
         })
         assert response.status_code == 422
+
+
+async def test_blank_image_cannot_create_or_restrict_a_track(stack):
+    http, _, _ = stack
+    base = "/api/baseline-hub/tracks"
+    blank = [{"engine": "sglang", "image": " \t "}]
+    assert (await http.post(base, json=_track(images=blank))).status_code == 422
+    await _open_track(http, images=[], allow_custom_image=True)
+    url = base + "/qwen-a100"
+    denied = await http.patch(url, json={"allow_custom_image": False, "images": blank})
+    assert denied.status_code == 422
+    assert (await http.get(url)).json()["allow_custom_image"] is True
+    valid = await http.patch(url, json={
+        "allow_custom_image": False, "images": [{"engine": "sglang", "image": f" {IMAGE} "}],
+    })
+    assert valid.status_code == 200 and valid.json()["images"][0]["image"] == IMAGE
+
+
+async def test_weights_probe_without_recommendations(stack, monkeypatch):
+    from autotune_hub import weights
+
+    http, factory, as_user = stack
+    probe = "registry.example.org/probe:1"
+    monkeypatch.setenv("AUTOTUNE_HUB_WEIGHTS_PROBE_IMAGE", probe)
+    checked = []
+
+    def check(info, driver, cluster, image, path):
+        checked.append(image)
+        return [{"node": info.name, "present": True, "detail": "exists"}]
+
+    monkeypatch.setattr(weights, "probe", check)
+    result = await http.post("/api/baseline-hub/weights-check", json={
+        "model_path": "/data/model", "gpu_type": "A100", "image": "",
+    })
+    assert result.json()[0]["state"] == "present" and checked == [probe]
+    track = await _open_track(http, images=[], allow_custom_image=True)
+    async with factory() as session:
+        row = await session.get(BaselineTrack, track["id"])
+        assert weights.image_of(row) == probe
+        assert row.images == []
+        (await session.get(Machine, 1)).state = MachineState.AVAILABLE.value
+        await session.commit()
+
+    monkeypatch.setattr(tracks_api, "_benchmark_check", lambda track: {
+        "key": "benchmark", "label": "Benchmark", "status": "pass", "detail": "ok",
+        "hint": "", "group": ""})
+    pulled = []
+
+    def inspect(machine, image, *args, **kwargs):
+        pulled.append(image)
+        return []
+
+    monkeypatch.setattr(tracks_api, "_node_checks", inspect)
+    url = "/api/baseline-hub/tracks/qwen-a100/preflight"
+    for body in ({}, {"command": COMMAND}):
+        response = await http.post(url, json=body, headers=as_user)
+        assert response.status_code == 200, response.text
+    assert pulled == [probe, IMAGE]
+
+
+async def test_reentry_resources_and_final_image_follow_initial_entry_checks(stack):
+    http, _, user = stack
+    await _open_track(http, allow_custom_image=True)
+    track = "/api/baseline-hub/tracks/qwen-a100"
+    base = track + "/submissions"
+    first = (await http.post(base, headers=user, json={"name": "first", "command": COMMAND})).json()
+    url = f"/api/baseline-hub/submissions/{first['id']}/resubmit"
+    change = {"engine": "vllm", "image": "dev:v1", "engine_args": {"tensor_parallel_size": 4}}
+    changed = await http.post(url, headers=user, json=change)
+    assert changed.status_code == 200 and changed.json()["gpu_count"] == 4
+    for override in ({"gpu_count": 2}, {"engine_args": {"tp": 16}}, {"image": "bad image"}):
+        assert (await http.post(url, headers=user, json={**change, **override})).status_code == 422
+    cmd = COMMAND.replace(IMAGE, "a" * 256)
+    for path in (base, url):
+        bad = await http.post(path, headers=user, json={"name": "bad", "command": cmd})
+        assert bad.status_code == 422
+        short = "docker run registry/sglang:v1 vllm serve /model -tp 4"
+        result = await http.post(path, headers=user, json={"name": "short", "command": short})
+        assert result.is_success, result.text
+        assert result.json()["engine"] == "vllm" and result.json()["gpu_count"] == 4
+    conflict = f"docker run {IMAGE} vllm serve /model -tp 2"
+    preview = await http.post("/api/baseline-hub/parse", headers=user,
+                              json={"track": "qwen-a100", "command": conflict})
+    assert preview.status_code == 422
+    dup = [*_track()["images"], {"image": f" {IMAGE} ", "engine": "vllm"}]
+    assert (await http.patch(track, json={"images": dup})).status_code == 422

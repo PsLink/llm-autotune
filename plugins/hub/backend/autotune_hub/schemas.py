@@ -13,7 +13,9 @@ from app.plugin_api import (
     check_launch_files,
     coerce_gpu_type,
 )
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from autotune_hub.images import validate_image
 
 # The gate a new track starts from: what every track opened so far settled on
 # (TTFT p50 within 8 s, at least 15 output tok/s per request). The admin can
@@ -86,7 +88,8 @@ class BaselineResubmit(BaseModel):
     bfcl_sweep: BFCLSweepPlan | None = None
     is_baseline: bool | None = None
     model_path: str | None = None
-    image: str | None = None
+    image: str | None = Field(default=None, max_length=255)
+    engine: Literal["sglang", "vllm"] | None = None
     engine_args: dict[str, Any] | None = None
     command: str | None = None
     extra_env: dict[str, str] | None = None
@@ -291,10 +294,7 @@ class TrackImage(BaseModel):
             raise ValueError("engine must be sglang|vllm")
         return v
 
-    @field_validator("image")
-    @classmethod
-    def _trim(cls, v: str) -> str:
-        return v.strip()
+    _validate_image = field_validator("image")(validate_image)
 
 
 class TrackGateIn(BaseModel):
@@ -317,6 +317,15 @@ def is_hf_model_id(value: str) -> bool:
     return bool(re.match(HF_MODEL_ID, value or ""))
 
 
+def _distinct_images(images: list[TrackImage] | None):
+    seen = set()
+    for entry in images or []:
+        if entry.image in seen:
+            raise ValueError(f"image listed twice: {entry.image}")
+        seen.add(entry.image)
+    return images
+
+
 class BaselineTrackCreate(BaseModel):
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
     name: str = Field(min_length=1, max_length=128)
@@ -326,7 +335,16 @@ class BaselineTrackCreate(BaseModel):
     model_path: str = Field(min_length=1, max_length=255)
     precision: str = Field(default="", max_length=32)
     gpu_type: str
-    images: list[TrackImage] = Field(min_length=1)
+    images: list[TrackImage] = Field(default_factory=list)
+    _unique_images = field_validator("images")(_distinct_images)
+    allow_custom_image: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def require_images_when_restricted(self):
+        if not self.allow_custom_image and not self.images:
+            raise ValueError("restricted tracks require at least one verified image")
+        return self
+
     gate: TrackGateIn
     # The benchmark template to create from — or an existing benchmark slug
     # to bind read-only instead (the hand-made ones that predate tracks).
@@ -362,16 +380,6 @@ class BaselineTrackCreate(BaseModel):
             raise ValueError("a track fixes one card type; pick one")
         return canonical
 
-    @field_validator("images")
-    @classmethod
-    def _distinct_images(cls, v: list[TrackImage]) -> list[TrackImage]:
-        seen = set()
-        for entry in v:
-            if entry.image in seen:
-                raise ValueError(f"image listed twice: {entry.image}")
-            seen.add(entry.image)
-        return v
-
 
 class TrackBoardColumn(BaseModel):
     """One metric shown as a board column, as `<module>.<metric>`."""
@@ -394,7 +402,9 @@ class BaselineTrackUpdate(BaseModel):
     # what an entry measures, so the board keeps its rows; entries still queued
     # follow the move.
     model_path: str | None = Field(default=None, min_length=1, max_length=255)
-    images: list[TrackImage] | None = Field(default=None, min_length=1)
+    images: list[TrackImage] | None = None
+    _unique_images = field_validator("images")(_distinct_images)
+    allow_custom_image: bool | None = Field(default=None, strict=True)
     ranking_metric: str | None = Field(default=None, max_length=128)
     # 0 unbinds the track from its contest board (LLMBench's own sentinel);
     # None leaves the binding alone.
@@ -467,6 +477,7 @@ class BaselineTrackOut(BaseModel):
     pinned_machine_id: int | None = None
     pinned_machine_name: str = ""
     images: list[dict[str, Any]]
+    allow_custom_image: bool = False
     slo: dict[str, Any]
     template: str
     benchmark_slug: str
@@ -695,6 +706,7 @@ class TrackEntryCreate(BaseModel):
     is_baseline: bool = False
     notes: str = ""
     image: str = Field(default="", max_length=255)
+    engine: Literal["sglang", "vllm"] | None = None
     command: str = ""
     engine_args: dict[str, Any] = Field(default_factory=dict)
     extra_env: dict[str, str] = Field(default_factory=dict)

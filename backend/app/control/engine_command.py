@@ -220,11 +220,30 @@ def engine_of_command(command: Any) -> str:
     """Which engine a captured command launches — "sglang", "vllm", or "" when
     it cannot be told. Read from the launcher the command names, so a captured
     service can be filed under the same engine a campaign declares."""
-    text = (command if isinstance(command, str) else json.dumps(command or [])).lower()
-    if "sglang" in text:
-        return "sglang"
-    if "vllm" in text:
-        return "vllm"
+    return parse_launch_command(command)["engine"]
+
+
+def _launcher_engine(tokens: list[str]) -> str:
+    """Read the executable or Python module, ignoring image and option values."""
+    for index, token in enumerate(tokens):
+        if token in ("exec", "env", "sudo") or "=" in token:
+            continue
+        name = token.rsplit("/", 1)[-1].lower()
+        if name in ("sglang", "vllm"):
+            return name
+        args = tokens[index + 1:]
+        if name in ("sh", "bash") and len(args) >= 2 and args[0] in ("-c", "-lc"):
+            try:
+                return _launcher_engine(_tokenize(args[1]))
+            except ValueError:
+                return ""
+        if name.startswith("python") and "-m" in args:
+            module_index = args.index("-m") + 1
+            if module_index < len(args):
+                engine = args[module_index].partition(".")[0]
+                if engine in ("sglang", "vllm"):
+                    return engine
+        break
     return ""
 
 
@@ -288,7 +307,6 @@ def parse_launch_command(command: Any) -> dict[str, Any]:
         tokens = []
 
     out: dict[str, Any] = {
-        "engine": engine_of_command(command),
         "image": "",
         "served_model_name": "",
         "model_path": "",
@@ -304,6 +322,8 @@ def parse_launch_command(command: Any) -> dict[str, Any]:
     engine_tokens = tokens
     if "docker" in tokens[:2] and "run" in tokens[:3]:
         engine_tokens = _split_docker_run(tokens, out)
+
+    out["engine"] = _launcher_engine(engine_tokens)
 
     # vllm's newer CLI takes the model as a positional the flag parser skips.
     if len(engine_tokens) >= 3 and engine_tokens[0].rsplit("/", 1)[-1] == "vllm" \

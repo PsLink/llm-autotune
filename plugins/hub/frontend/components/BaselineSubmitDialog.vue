@@ -56,6 +56,17 @@ const asJson = ref(false)
 
 const busy = ref(false)
 const parsing = ref(false)
+let commandDirty = false
+let parseVersion = 0
+let pendingParse: Promise<boolean> | undefined
+
+function invalidateParse() {
+  window.clearTimeout(timers.command)
+  parseVersion++
+  pendingParse = undefined
+  commandDirty = false
+  parsing.value = false
+}
 /** What the last compile dropped, rewrote or could not carry — never silent. */
 const parseReport = ref<{
   platform_managed: string[]
@@ -256,7 +267,7 @@ function buildCommand(): string {
   for (const r of volRows.value)
     if (r.host.trim() && r.target.trim()) lines.push(`  -v ${r.host.trim()}:${r.target.trim()}`)
   if (f.model_path.trim()) lines.push(`  -v ${f.model_path.trim()}:/model`)
-  lines.push(`  ${f.image.trim() || '<image>'}`)
+  lines.push(`  ${(f.image ?? '').trim() || '<image>'}`)
   let serve = f.engine === 'vllm' ? '  vllm serve /model' : '  sglang serve --model-path /model'
   if (f.served_model_name.trim()) serve += ` --served-model-name ${q(f.served_model_name.trim())}`
   serve += ` --host 0.0.0.0 --port ${f.service_port}`
@@ -290,11 +301,12 @@ function syncTextsFromRows() {
 
 function syncCommandFromState() {
   if (commandFocused.value) return
-  const hasAnything = form.value.image.trim() || argRows.value.some((r) => r.key.trim())
+  const hasAnything = (form.value.image ?? '').trim() || argRows.value.some((r) => r.key.trim())
   form.value.command = hasAnything ? buildCommand() : ''
 }
 
 function onUiEdit() {
+  invalidateParse()
   syncTextsFromRows()
   syncCommandFromState()
 }
@@ -352,13 +364,21 @@ function onVolumesText() {
 }
 
 function onCommandInput() {
-  debounced('command', 600, parseCommand)
+  invalidateParse()
+  commandDirty = !!form.value.command.trim()
+  if (commandDirty) debounced('command', 600, parseCommand)
 }
 
 /** Server-side compile of the pasted command. In track mode the server
  *  answers with the track's fixed values already in place and a report of
- *  what it replaced; the image is taken only when it is a verified one. */
-async function parseCommand(): Promise<boolean> {
+ *  what it replaced; the image must satisfy the current track policy. */
+function parseCommand(): Promise<boolean> {
+  window.clearTimeout(timers.command)
+  if (!commandDirty) return Promise.resolve(true)
+  return pendingParse ??= compileCommand(parseVersion)
+}
+
+async function compileCommand(version: number): Promise<boolean> {
   const command = form.value.command.trim()
   if (!command) return false
   parsing.value = true
@@ -367,12 +387,16 @@ async function parseCommand(): Promise<boolean> {
       command,
       track: track.value?.slug ?? '',
     })
+    if (version !== parseVersion) return false
     if (data.engine) form.value.engine = data.engine
     if (data.cards > 0) form.value.gpu_count = data.cards
     const pastedImage = String(data.image ?? '').trim()
     if (track.value) {
       trackReport.value = data.track ?? null
-      if (pastedImage && data.track?.image_verified) form.value.image = pastedImage
+      if (pastedImage) {
+        form.value.image = track.value.allow_custom_image || data.track?.image_verified
+          ? pastedImage : ''
+      }
     } else if (pastedImage) {
       form.value.image = pastedImage
     }
@@ -380,11 +404,10 @@ async function parseCommand(): Promise<boolean> {
     if (data.served_model_name && !resubmitOf.value)
       form.value.served_model_name = data.served_model_name
     if (data.service_port) form.value.service_port = data.service_port
-    if (Object.keys(data.engine_args ?? {}).length)
-      argRows.value = argsToRows(data.engine_args)
-    if (Object.keys(data.extra_env ?? {}).length) envRows.value = dictToRows(data.extra_env)
-    if (Object.keys(data.extra_volumes ?? {}).length)
-      volRows.value = volsToRows(data.extra_volumes)
+    argRows.value = argsToRows(data.engine_args ?? {})
+    envRows.value = dictToRows(data.extra_env ?? {})
+    volRows.value = volsToRows(data.extra_volumes ?? {})
+    commandDirty = false
     parseReport.value = {
       platform_managed: data.platform_managed ?? [],
       warnings: data.warnings ?? [],
@@ -393,10 +416,14 @@ async function parseCommand(): Promise<boolean> {
     syncTextsFromRows()
     return true
   } catch (error: any) {
+    if (version !== parseVersion) return false
     ElMessage.error(apiErrorText(error, 'Could not parse that command'))
     return false
   } finally {
-    parsing.value = false
+    if (version === parseVersion) {
+      pendingParse = undefined
+      parsing.value = false
+    }
   }
 }
 
@@ -474,7 +501,15 @@ function prime() {
 function fill(s: BaselineSubmission) {
   const f = form.value
   if (track.value) {
-    if (track.value.images.some((i) => i.image === s.image)) f.image = s.image
+    const listed = track.value.images.find(i => i.image === s.image)
+    if (listed?.engine === s.engine || (!listed && track.value.allow_custom_image === true)) {
+      f.image = s.image
+      f.engine = s.engine
+    } else {
+      f.image = ''
+      f.engine = s.engine
+      ElMessage.warning(t('baselineHub.submit.imageChanged'))
+    }
   } else {
     Object.assign(f, {
       served_model_name: s.served_model_name,
@@ -529,6 +564,7 @@ function entryLabel(s: BaselineSubmission): string {
 function startFrom(id: number) {
   const s = entries.value.find((e) => e.id === id)
   if (!s) return
+  invalidateParse()
   fill(s)
   form.value.name = `${s.name} (copy)`
   form.value.notes = ''
@@ -544,6 +580,7 @@ function startFrom(id: number) {
 watch(
   () => props.modelValue,
   (isOpen) => {
+    invalidateParse()
     if (isOpen) prime()
   },
 )
@@ -551,6 +588,10 @@ watch(
 /** The entry's config as the server takes it, or null (with the reason
  *  shown) when the form cannot be sent as it is. */
 function entryConfig() {
+  if (track.value && !form.value.image?.trim()) {
+    ElMessage.error(t('baselineHub.submit.pickImage'))
+    return null
+  }
   if (jsonBad.value.args || jsonBad.value.env || jsonBad.value.vols) {
     ElMessage.error('A JSON pane is invalid — fix it (or re-edit the rows) first')
     return null
@@ -602,13 +643,25 @@ function entryConfig() {
 /** The entry as the submit would send it, for the preflight; null (with the
  *  reason shown) when the form cannot be sent. */
 function preflightBody() {
+  if (commandDirty) {
+    ElMessage.warning(t('baselineHub.submit.parseFirst'))
+    return null
+  }
   const config = entryConfig()
   if (!config) return null
   const f = form.value
-  return { name: f.name.trim() || 'preflight', image: f.image.trim(), ...config }
+  return { name: f.name.trim() || 'preflight', ...trackImage(), ...config }
+}
+
+function trackImage() {
+  const image = (form.value.image ?? '').trim()
+  return track.value?.allow_custom_image && !track.value.images.some(i => i.image === image)
+    ? { image, engine: form.value.engine } : { image }
 }
 
 async function submit() {
+  if (commandDirty && !(await parseCommand())) return
+  if (busy.value || !open.value) return
   const config = entryConfig()
   if (!config) return
   const f = form.value
@@ -619,11 +672,11 @@ async function submit() {
       // Inside a track only the config may change; the fixed fields are not
       // even sent, so the server never has to refuse them.
       const body = track.value
-        ? { name: f.name.trim(), image: f.image.trim(), ...config }
+        ? { name: f.name.trim(), ...trackImage(), ...config }
         : {
             name: f.name.trim(),
             model_path: f.model_path.trim(),
-            image: f.image.trim(),
+            image: (f.image ?? '').trim(),
             gpu_type: f.gpu_type,
             gpu_count: f.gpu_count,
             precision: f.precision.trim(),
@@ -637,7 +690,7 @@ async function submit() {
       data = (
         await api.post(`/baseline-hub/tracks/${track.value.slug}/submissions`, {
           name: f.name.trim(),
-          image: f.image.trim(),
+          ...trackImage(),
           ...config,
         })
       ).data
@@ -648,7 +701,7 @@ async function submit() {
           served_model_name: f.served_model_name.trim(),
           model_path: f.model_path.trim(),
           engine: f.engine,
-          image: f.image.trim(),
+          image: (f.image ?? '').trim(),
           gpu_type: f.gpu_type,
           gpu_count: f.gpu_count,
           precision: f.precision.trim(),
@@ -724,15 +777,21 @@ const title = computed(() => {
         </el-form-item>
         <el-form-item v-if="track">
           <template #label>
-            <span>{{ t('baselineHub.submit.verifiedImage') }}</span>
-            <InfoHint>{{ t('baselineHub.submit.verifiedHint') }}</InfoHint>
+            <span>{{ t(track.allow_custom_image ? 'baselineHub.submit.dockerImage' : 'baselineHub.submit.verifiedImage') }}</span>
+            <InfoHint>{{ t(track.allow_custom_image ? 'baselineHub.admin.newTrack.customHint' : 'baselineHub.submit.verifiedHint') }}</InfoHint>
           </template>
-          <el-select v-model="form.image" :placeholder="t('baselineHub.submit.pickImage')"
+          <el-select v-model="form.image" filterable :allow-create="track.allow_custom_image" default-first-option
+            :placeholder="t(track.allow_custom_image ? 'baselineHub.admin.newTrack.customHint' : 'baselineHub.submit.pickImage')"
             style="width: 100%" @change="onUiEdit">
             <el-option v-for="i in track.images" :key="i.image"
               :label="i.label ? `${i.label} · ${i.image}` : i.image" :value="i.image" />
           </el-select>
-          <div v-if="trackReport && !trackReport.image_verified" class="warn tiny">
+          <el-select v-if="track.allow_custom_image && form.image && !track.images.some(i => i.image === form.image.trim())"
+            v-model="form.engine" :aria-label="t('baselineHub.submit.engine')" @change="onUiEdit">
+            <el-option value="sglang" label="SGLang" />
+            <el-option value="vllm" label="vLLM" />
+          </el-select>
+          <div v-if="!track.allow_custom_image && trackReport && !trackReport.image_verified" class="warn tiny">
             ⚠ {{ t('baselineHub.submit.notVerified') }}
             <template v-if="trackReport.image_suggestion">
               — <a class="link" @click="useSuggestedImage">{{

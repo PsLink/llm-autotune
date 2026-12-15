@@ -14,6 +14,15 @@ and each plugin's lint settings keep it that way.
 | `autoreport` | LLM-written reports of a track's results. |
 | `testing` | Test helpers the plugins' tests share; never installed in an image. |
 
+## Hub weights checks on Kubernetes
+
+The Hub uses the first listed image to check a track's weights. With no
+listed image, the API and worker use `docker.io/library/busybox:1.37.0`.
+For private registries, set `AUTOTUNE_HUB_WEIGHTS_PROBE_IMAGE` in both
+process environments to an image the nodes can pull that provides `sh`
+and `test`. This fallback also applies to the creation form and track
+preflight. Entry preflight and execution use the submitted image.
+
 ## Tests
 
 ```bash

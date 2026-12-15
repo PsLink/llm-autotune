@@ -389,3 +389,17 @@ def test_a_flag_with_several_values_in_extra_args():
     assert recipe_args.set_flag("sglang", ["--tp-size=2"], "cuda_graph_bs_decode", [8, 16]) == [
         "--tp-size=2", "--cuda-graph-bs-decode", "8", "16",
     ]
+
+
+def test_digest_only_image_stays_pinned_in_chart_values():
+    digest = "sha256:" + "a" * 64
+    recipe = from_fields(
+        engine="vllm", image=f"registry:5000/team/app@{digest}",
+        served_model_name="demo", engine_args={"tp": 2},
+    )
+    assert recipe_problems(recipe) == []
+    site = Site(namespace="test", chart_repo="charts")
+    values = effective_values(layers(recipe, site, RunPlan(run_id=1, release="demo")))
+    assert values["image"]["repository"] == "registry:5000/team/app"
+    assert values["image"]["tag"] == f"latest@{digest}"
+    assert recipe.image == f"registry:5000/team/app@{digest}"

@@ -50,13 +50,13 @@ from app.plugin_api import (
 )
 from app.plugin_api import preflight as pf
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autotune_hub import configs as hub_configs
 from autotune_hub import recipe_rules, recipes
 from autotune_hub.api.contest_token import token_enc_of
-from autotune_hub.images import match_image, suggest_image
+from autotune_hub.images import match_image, resolve_track_image, suggest_image
 from autotune_hub.launch import launch_config_of
 from autotune_hub.models import (
     TERMINAL_SUBMISSION_STATES,
@@ -84,7 +84,9 @@ _TERMINAL = {s.value for s in TERMINAL_SUBMISSION_STATES}
 # ------------------------------------------------------------------- intake
 
 
-def _resolved_args(engine: str, engine_args: dict, command: str) -> dict:
+def _resolved_args(
+    engine: str, engine_args: dict, command: str, *, parsed: dict | None = None,
+) -> dict:
     """The one normalized dict: an explicit dict wins, else the pasted command
     is compiled. Placement flags (model path, port, cards…) are stripped — they
     are separate submission fields, not tuning knobs. Either way the keys are
@@ -93,6 +95,9 @@ def _resolved_args(engine: str, engine_args: dict, command: str) -> dict:
     store as the same config."""
     if engine_args:
         args = dict(engine_args)
+    elif parsed is not None:
+        # Use the same Docker split and short flags as the preview.
+        args = parsed["engine_args"]
     elif command:
         args = baseline_engine_args(command)
     else:
@@ -130,6 +135,51 @@ def _require_engine_supports_nodes(engine: str, machine_count: int) -> None:
             f"{engine} multi-node deployment is not supported yet; use sglang "
             "for a node group",
         )
+
+
+async def _track_resources(
+    session: AsyncSession, track: BaselineTrack, engine: str, engine_args: dict,
+    machine_count: int, entry_recipe: recipes.EntryRecipe | None,
+) -> tuple[int, int]:
+    """Return nodes and cards per node for preflight, entry and resubmission."""
+    # The engine_args carry the WORLD size (tp×dp×pp). One machine means the
+    # world is the ask; a gang means the world must split evenly across the
+    # nodes and every rank must hold the same slice.
+    if entry_recipe is not None:
+        # The recipe says how many pods and how many cards each asks for. Its
+        # chart spreads a leader/worker group itself (vLLM's too), on one
+        # machine of an LLMService cluster that holds all of them.
+        nodes, per_node = entry_recipe.nodes, entry_recipe.gpus_per_node
+        cards = nodes * per_node
+    else:
+        nodes = max(1, machine_count)
+        _require_engine_supports_nodes(engine, nodes)
+        cards = cards_used(engine_args)
+        if cards % nodes:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"the config occupies {cards} cards (tp×dp×pp), which does not divide "
+                f"across {nodes} machines",
+            )
+        per_node = cards // nodes
+    widest = (
+        await session.execute(
+            select(func.max(Machine.gpu_count)).where(Machine.gpu_type == track.gpu_type)
+        )
+    ).scalar() or 0
+    if entry_recipe is not None and cards > widest:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"the recipe's pods claim {cards} cards, but the widest {track.gpu_type} "
+            f"machine has {widest}",
+        )
+    if entry_recipe is None and per_node > widest:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"the config occupies {cards} cards (tp×dp×pp) = {per_node} per machine, "
+            f"but the widest {track.gpu_type} machine has {widest}",
+        )
+    return nodes, per_node
 
 
 def _benchmark_catalog() -> dict[str, list[str]] | None:
@@ -220,6 +270,8 @@ def _apply_track(parsed: dict, track: BaselineTrack) -> dict:
     verified = match_image(track.images or [], parsed["image"])
     suggestion = None if verified else suggest_image(track.images or [], parsed["image"])
     if verified:
+        if parsed["engine"] and parsed["engine"] != verified["engine"]:
+            raise HTTPException(422, "command engine conflicts with the track image")
         parsed["engine"] = str(verified["engine"])
     parsed["warnings"] = [
         w for w in parsed["warnings"]
@@ -563,25 +615,40 @@ async def resubmit(
         await recipe_rules.enforce(session, entry_recipe.recipe) if entry_recipe is not None
         else []
     )
-    if (entry_recipe is not None and track is not None
-            and match_image(track.images or [], entry_recipe.image) is None):
-        options = ", ".join(str(i.get("image")) for i in track.images or [])
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"{entry_recipe.image} is not a verified image for track {track.slug} "
-            f"(verified: {options})",
+    image = entry_recipe.image if entry_recipe is not None else pick(body.image, old.image)
+    engine = entry_recipe.engine if entry_recipe is not None else old.engine
+    parsed = None
+    if track is not None:
+        parsed = (
+            parse_launch_command(body.command) if body.command and body.command.strip() else None
+        )
+        if entry_recipe is None and body.image is None and parsed and parsed.get("image"):
+            image = parsed["image"]
+        image, engine = resolve_track_image(
+            track, image, recipe=entry_recipe, engine=body.engine, parsed=parsed, previous=old,
         )
     if entry_recipe is not None:
         engine_args = entry_recipe.engine_args
         gpu_count, machine_count = entry_recipe.gpus_per_node, entry_recipe.nodes
     else:
         engine_args = _resolved_args(
-            old.engine, body.engine_args or {}, body.command or ""
-        ) or dict(old.engine_args or {})
-        gpu_count = pick(body.gpu_count, old.gpu_count)
+            engine, body.engine_args or {}, body.command or "", parsed=parsed,
+        )
+        if not engine_args and engine != old.engine:
+            raise HTTPException(422, "provide launch arguments when changing engines")
+        if not engine_args:
+            engine_args = dict(old.engine_args or {})
         machine_count = pick(body.machine_count, old.machine_count)
-        _require_engine_supports_nodes(old.engine, machine_count)
-        _require_cards_match(engine_args, gpu_count, machine_count)
+        if track is None:
+            gpu_count = pick(body.gpu_count, old.gpu_count)
+            _require_engine_supports_nodes(engine, machine_count)
+            _require_cards_match(engine_args, gpu_count, machine_count)
+    if track is not None:
+        machine_count, gpu_count = await _track_resources(
+            session, track, engine, engine_args, machine_count, entry_recipe,
+        )
+        if entry_recipe is None and body.gpu_count is not None:
+            _require_cards_match(engine_args, body.gpu_count, machine_count)
     benchmark_slug = pick(body.benchmark_slug, old.benchmark_slug)
     target = pick(body.target_metric, (old.objective or {}).get("target_metric", ""))
     # A track entry's next version is measured as the track stands now, as a
@@ -618,8 +685,8 @@ async def resubmit(
             entry_recipe.served_name if entry_recipe is not None else old.served_model_name
         ),
         model_path=fixed["model_path"],
-        engine=entry_recipe.engine if entry_recipe is not None else old.engine,
-        image=entry_recipe.image if entry_recipe is not None else pick(body.image, old.image),
+        engine=engine,
+        image=image,
         engine_args=engine_args,
         extra_env=(
             entry_recipe.extra_env if entry_recipe is not None
@@ -729,12 +796,6 @@ async def _track_for_resubmit(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             f"{', '.join(fixed)}: fixed by track {track.slug}",
-        )
-    if body.image is not None and match_image(track.images or [], body.image) is None:
-        options = ", ".join(str(i.get("image")) for i in track.images or [])
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"{body.image} is not a verified image for track {track.slug} (verified: {options})",
         )
     return track
 

@@ -106,6 +106,7 @@ const edit = ref({
   hf_model_id: '',
   model_path: '',
   images: [] as ImageRow[],
+  allow_custom_image: false,
   cookbook_url: '',
   notes: '',
   max_run_minutes: 150,
@@ -396,6 +397,7 @@ async function onAdmin(command: string) {
       hf_model_id: '',
       model_path: t.model_path,
       images: t.images.map((i) => ({ engine: i.engine, image: i.image, label: i.label ?? '' })),
+      allow_custom_image: t.allow_custom_image === true,
       cookbook_url: t.cookbook_url,
       notes: t.notes,
       max_run_minutes: t.max_run_minutes,
@@ -406,6 +408,7 @@ async function onAdmin(command: string) {
       ttft_percentile: t.slo.ttft_percentile,
       min_request_output_tps: t.slo.min_request_output_tps,
     }
+    originalSettings = trackSettings()
     editOpen.value = true
     void loadPinnable()
   }
@@ -775,12 +778,23 @@ async function saveBenchmark() {
   }
 }
 
+let originalSettings = ''
+function trackSettings() {
+  const { ttft_ms, ttft_percentile, min_request_output_tps, ...settings } = edit.value
+  return JSON.stringify(settings)
+}
+
 async function saveEdit() {
+  if (!edit.value.allow_custom_image && !edit.value.images.some(i => i.image.trim())) {
+    ElMessage.error(t('baselineHub.admin.newTrack.problemImage'))
+    return
+  }
   editBusy.value = true
   try {
-    await api.patch(`/baseline-hub/tracks/${slug.value}`, {
+    const settings = {
       model_name: edit.value.hf_model_id.trim() || undefined,
       model_path: edit.value.model_path.trim() || undefined,
+      allow_custom_image: edit.value.allow_custom_image,
       images: edit.value.images
         .filter((i) => i.image.trim())
         .map((i) => ({ engine: i.engine, image: i.image.trim(), label: i.label.trim() })),
@@ -793,7 +807,7 @@ async function saveEdit() {
       contest_benchmark_id: edit.value.contest_benchmark_id || 0,
       // 0 clears the pin: entries may again land on any machine of the card type.
       pinned_machine_id: edit.value.pinned_machine_id || 0,
-    })
+    }
     const e = edit.value
     const before = track.value?.slo
     const gateChanged = !!before && (
@@ -802,6 +816,10 @@ async function saveEdit() {
       || e.min_request_output_tps !== before.min_request_output_tps
     )
     if (gateChanged) {
+      if (trackSettings() !== originalSettings) {
+        ElMessage.error(t('baselineHub.admin.edit.separateGate'))
+        return
+      }
       // Its own endpoint, and its own confirmation: this rewrites the
       // benchmark on LLMBench and stops every existing row from ranking.
       await ElMessageBox.confirm(
@@ -818,6 +836,8 @@ async function saveEdit() {
         confirm: true,
       })
       ElMessage.success(t('baselineHub.admin.edit.gateChanged'))
+    } else {
+      await api.patch(`/baseline-hub/tracks/${slug.value}`, settings)
     }
     editOpen.value = false
     await load()
@@ -1886,7 +1906,8 @@ onMounted(async () => {
           </template>
           <el-input v-model="edit.model_path" class="mono" />
         </el-form-item>
-        <div class="muted tiny section">{{ t('baselineHub.admin.edit.images') }}</div>
+        <el-switch v-model="edit.allow_custom_image" :active-text="t('baselineHub.admin.newTrack.customImages')" />
+        <div class="muted tiny section">{{ t(edit.allow_custom_image ? 'baselineHub.admin.newTrack.recommendedImages' : 'baselineHub.admin.edit.images') }}</div>
         <div v-for="(row, i) in edit.images" :key="i" class="image-row">
           <el-select v-model="row.engine" style="width: 110px">
             <el-option value="sglang" label="sglang" />

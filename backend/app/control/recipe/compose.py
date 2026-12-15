@@ -221,6 +221,10 @@ def site_layer(recipe: Recipe, site: Site) -> dict[str, Any]:
     mirrored = mirror_image(repository, site.image_mirror)
     if repository and mirrored != repository:
         out["image"] = {"repository": mirrored}
+    if recipe.image_digest and not (recipe.values.get("image") or {}).get("tag"):
+        # Charts render repository:tag. A digest takes precedence over the
+        # placeholder tag, while the stored recipe stays digest-only.
+        out.setdefault("image", {})["tag"] = f"latest@{recipe.image_digest}"
     if site.node_selector:
         out["nodeSelector"] = dict(site.node_selector)
     if site.tolerations:

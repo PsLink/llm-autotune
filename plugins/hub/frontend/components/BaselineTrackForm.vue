@@ -40,6 +40,7 @@ const empty = () => ({
   precision: '',
   gpu_type: '',
   images: [{ engine: 'sglang', image: '', label: '' }] as ImageRow[],
+  allow_custom_image: false,
   ttft_ms: 8000,
   ttft_percentile: 'p50',
   min_request_output_tps: 15,
@@ -167,7 +168,7 @@ const problem = computed(() => {
   if (!HF_MODEL_ID.test(f.model_name.trim())) return t(a + 'problemHf')
   if (!f.served_model_name.trim() || !f.model_path.trim()) return t(a + 'problemModel')
   if (!f.gpu_type) return t(a + 'problemCard')
-  if (!f.images.some((i) => i.image.trim())) return t(a + 'problemImage')
+  if (!f.allow_custom_image && !f.images.some((i) => i.image.trim())) return t(a + 'problemImage')
   if (takesGate.value && f.ttft_ms <= 0) return t(a + 'problemTtft')
   return ''
 })
@@ -190,6 +191,7 @@ async function create() {
       model_path: f.model_path.trim(),
       precision: f.precision.trim(),
       gpu_type: f.gpu_type,
+      allow_custom_image: f.allow_custom_image,
       images: f.images
         .filter((i) => i.image.trim())
         .map((i) => ({ engine: i.engine, image: i.image.trim(), label: i.label.trim() })),
@@ -267,7 +269,8 @@ async function create() {
             <el-input v-model="form.name" placeholder="Qwen3.8-27B-FP8 · H800"
               @input="nameTouched = true" />
           </el-form-item>
-          <el-form-item :label="t('baselineHub.admin.newTrack.imagesSection')" class="images">
+          <el-switch v-model="form.allow_custom_image" :active-text="t('baselineHub.admin.newTrack.customImages')" />
+          <el-form-item :label="t(form.allow_custom_image ? 'baselineHub.admin.newTrack.recommendedImages' : 'baselineHub.admin.newTrack.imagesSection')" class="images">
             <div v-for="(row, i) in form.images" :key="i" class="image-row">
               <el-select v-model="row.engine" style="width: 96px">
                 <el-option value="sglang" label="sglang" />

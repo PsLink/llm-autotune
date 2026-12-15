@@ -352,6 +352,7 @@ class BaselineTrack(HubBase):
     # build are separate entries. slo: {ttft_ms, ttft_percentile,
     # min_request_output_tps} (app.evaluation.gate.Gate).
     images: Mapped[list] = mapped_column(JsonCol, default=list)
+    allow_custom_image: Mapped[bool] = mapped_column(Boolean, default=False)
     slo: Mapped[dict] = mapped_column(JsonCol, default=dict)
 
     # -- the LLMBench binding -------------------------------------------------

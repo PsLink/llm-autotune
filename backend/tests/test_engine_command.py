@@ -246,3 +246,14 @@ def test_sglang_long_spellings_fold_into_the_shared_vocabulary():
     assert out["engine_args"]["tp"] == "4"
     assert out["engine_args"]["dp"] == "2"
     assert out["engine_args"]["enable_multimodal"] is False
+
+
+def test_launcher_wins_over_image_mount_environment_and_model_names():
+    from app.control.engine_command import engine_of_command, parse_launch_command
+
+    cmd = "docker run -e ENGINE=sglang registry/sglang:v1 /bin/vllm serve /sglang -tp 4"
+    parsed = parse_launch_command(cmd)
+    assert parsed["engine"] == "vllm" and parsed["engine_args"]["tp"] == "4"
+    assert engine_of_command("docker run vllm:v1 python -m sglang.launch_server") == "sglang"
+    assert engine_of_command(["python3", "-m", "vllm.entrypoints.openai.api_server"]) == "vllm"
+    assert engine_of_command("docker run sglang:v1 --model /vllm") == ""

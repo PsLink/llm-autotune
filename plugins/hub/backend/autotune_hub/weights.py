@@ -30,6 +30,7 @@ run, and is left out like one without the weights.
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -89,10 +90,21 @@ def probe(info: MachineInfo, driver: str, cluster_id: int | None, image: str,
         return [{"node": info.name, "present": None, "detail": f"check failed: {exc}"[:300]}]
 
 
+def probe_image(image: str = "") -> str:
+    """Use a site-pullable shell image when the track has no recommendations."""
+    return (
+        image.strip()
+        or os.environ.get("AUTOTUNE_HUB_WEIGHTS_PROBE_IMAGE", "").strip()
+        or "docker.io/library/busybox:1.37.0"
+    )
+
+
 def image_of(track: BaselineTrack) -> str:
-    """The image a k8s probe mounts the weights with (a node pulls only what
-    its registry serves, and the track's images are known to pull)."""
-    return next((str(i.get("image")) for i in track.images or [] if i.get("image")), "")
+    for entry in track.images or []:
+        image = (entry.get("image") or "").strip()
+        if image:
+            return image
+    return probe_image()
 
 
 def machines_for(db: Session, track: BaselineTrack, *, away: bool = False) -> list[Machine]:

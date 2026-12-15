@@ -90,6 +90,7 @@ def _track(track: BaselineTrack, entries: int) -> dict[str, Any]:
             "model_path": track.model_path or "",
             "checkpoints": [],
             "card_type": track.gpu_type,
+            "allow_custom_image": track.allow_custom_image,
             "images": [{"tag": str(i.get("image") or ""), "digest": str(i.get("digest") or "")}
                        for i in track.images or [] if isinstance(i, dict)],
             "benchmark": {"id": track.benchmark_slug, "benchmark_hash":

@@ -232,6 +232,7 @@ export interface BaselineTrack {
   pinned_machine_id: number | null
   pinned_machine_name: string
   images: TrackImage[]
+  allow_custom_image?: boolean
   slo: TrackGate
   template: string
   benchmark_slug: string

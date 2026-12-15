@@ -30,6 +30,8 @@ from app.plugin_api import (
 )
 from fastapi import HTTPException, status
 
+from autotune_hub.images import validate_image
+
 
 @dataclass
 class EntryRecipe:
@@ -53,14 +55,16 @@ def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
 
 
-def _split_image(reference: str) -> tuple[str, str]:
-    """repository, tag from `repo[:tag][@digest]`; a registry port survives.
+def _split_image(reference: str) -> tuple[str, str, str]:
+    """Split a reference into repository, chart tag and any standalone digest.
     A digest stays on the tag: the charts render `<repository>:<tag>`, so a
     tag of `v1@sha256:…` is how a recipe pins one."""
     ref, at, digest = (reference or "").strip().partition("@")
     slash, colon = ref.rfind("/"), ref.rfind(":")
     repository, tag = (ref[:colon], ref[colon + 1 :]) if colon > slash else (ref, "")
-    return repository, f"{tag}{at}{digest}" if digest else tag
+    if tag and digest:
+        return repository, f"{tag}{at}{digest}", ""
+    return repository, tag, digest
 
 
 def image_ref(recipe: Recipe) -> str:
@@ -71,7 +75,7 @@ def image_ref(recipe: Recipe) -> str:
 def _image_ref(recipe: Recipe) -> str:
     image = recipe.values.get("image") or {}
     repository, tag = image.get("repository") or "", image.get("tag") or ""
-    return f"{repository}:{tag}" if tag else repository
+    return f"{repository}:{tag}" if tag else recipe.image
 
 
 def read(
@@ -96,9 +100,12 @@ def read(
             "one pod or one leader/worker group. Tune it in a campaign instead"
         )
     if image.strip() and image.strip() != _image_ref(recipe):
-        repository, tag = _split_image(image)
+        try:
+            repository, tag, digest = _split_image(validate_image(image))
+        except ValueError as exc:
+            raise _unprocessable(str(exc)) from exc
         recipe.values["image"] = {"repository": repository, "tag": tag}
-        recipe.image_digest = ""  # it belonged to the image replaced
+        recipe.image_digest = digest
     if not recipe.served_name and served_name:
         recipe.values.setdefault("model", {})["name"] = served_name
     scripted = recipe.values.get("commandOverride") is not None
