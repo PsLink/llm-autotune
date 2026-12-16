@@ -29,6 +29,23 @@ class TargetRefused(ValueError):
 
 _OPS = ("<", "<=", ">", ">=")
 
+# Canonical keys of a stored TargetRevision document (shared by Core Targets
+# and plugin `track_targets` hooks). Plugin-only track policies stay outside
+# this contract unless Core Workspaces honor them.
+TARGET_DOCUMENT_KEYS: frozenset[str] = frozenset({
+    "model",
+    "checkpoints",
+    "card_type",
+    "images",
+    "benchmark",
+    "validation_dataset",
+    "objective",
+    "redlines",
+    "quality",
+    "accepted_benchmark_hashes",
+    "model_path",
+})
+
 
 def _objective(raw: Any) -> dict[str, str]:
     if isinstance(raw, str):

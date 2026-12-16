@@ -150,6 +150,7 @@ from app.schemas.agent import (
 from app.schemas.core import MachineWarningOut, UserOut
 from app.schemas.launch import check_launch_files
 from app.staging import SCREEN, VERIFY
+from app.workspaces.targets import TARGET_DOCUMENT_KEYS
 
 __all__ = [
     # Hooks and the plugin itself
@@ -329,6 +330,7 @@ __all__ = [
     "BenchmarkPart",
     "ResultsHeadline",
     "RunBundle",
+    "TARGET_DOCUMENT_KEYS",
     "benchmark_part",
     "launch_part",
     "load_run",

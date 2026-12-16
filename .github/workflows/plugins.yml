@@ -36,6 +36,8 @@ jobs:
             -e plugins/autoreport/backend
       - name: Import boundary lists are complete
         run: backend/.venv/bin/python scripts/check_plugin_boundaries.py
+      - name: Plugin Alembic migrations are valid and conflict-free
+        run: backend/.venv/bin/python scripts/check_plugin_migrations.py
       - name: Lint (including the import boundary)
         run: |
           for p in hub pricing autoreport; do

@@ -342,3 +342,15 @@ async def test_narrow_hub_metadata_and_v1_admin_routes(stack):  # noqa: F811
         json={"track": "qwen-a100", "command": f"docker run {IMAGE} sglang serve --tp 2"},
     )
     assert parsed.status_code == 200 and parsed.json()["engine"] == "sglang"
+
+
+async def test_track_target_document_matches_core_target_contract(stack):  # noqa: F811
+    from app.plugin_api import TARGET_DOCUMENT_KEYS
+
+    from autotune_hub.api.v1_hub import track_target
+
+    http, factory, _ = stack
+    await _open_track(http)
+    async with factory() as session:
+        doc = await session.run_sync(lambda s: track_target(s, "qwen-a100"))
+    assert set(doc) == set(TARGET_DOCUMENT_KEYS)
