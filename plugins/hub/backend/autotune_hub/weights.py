@@ -90,9 +90,13 @@ def probe(info: MachineInfo, driver: str, cluster_id: int | None, image: str,
 
 
 def image_of(track: BaselineTrack) -> str:
-    """The image a k8s probe mounts the weights with (a node pulls only what
-    its registry serves, and the track's images are known to pull)."""
-    return next((str(i.get("image")) for i in track.images or [] if i.get("image")), "")
+    """The image a k8s probe mounts the weights with; empty lets Core's
+    K8sDriver fall back to the cluster's `weights_probe_image`."""
+    for entry in track.images or []:
+        image = str(entry.get("image") or "").strip()
+        if image:
+            return image
+    return ""
 
 
 def machines_for(db: Session, track: BaselineTrack, *, away: bool = False) -> list[Machine]:

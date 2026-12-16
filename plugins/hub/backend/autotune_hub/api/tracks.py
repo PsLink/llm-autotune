@@ -33,7 +33,6 @@ from app.plugin_api import (
     Run,
     UserRole,
     busy_reason,
-    cards_used,
     coerce_gpu_type,
     config_hash,
     encrypt_secret,
@@ -60,9 +59,9 @@ from autotune_hub.api.submissions import (
     _llmbench_url,
     _out,
     _require_benchmark_can_report,
-    _require_engine_supports_nodes,
     _resolved_args,
     _runner_statuses,
+    _track_resources,
 )
 from autotune_hub.api.templates import default_template, saved_templates
 from autotune_hub.benchmark_binding import (
@@ -70,7 +69,7 @@ from autotune_hub.benchmark_binding import (
     BindingError,
     description_for,
 )
-from autotune_hub.images import match_image, suggest_image
+from autotune_hub.images import match_image, resolve_track_image
 from autotune_hub.models import (
     BaselineMeasurement,
     BaselineSubmission,
@@ -611,6 +610,7 @@ async def create_track(
         gpu_type=body.gpu_type,
         pinned_machine_id=body.pinned_machine_id or None,
         images=[i.model_dump() for i in body.images],
+        allow_custom_image=body.allow_custom_image,
         slo=gate,
         template="" if body.bind_benchmark_slug else body.template,
         ranking_metric=ranking_metric,
@@ -850,8 +850,15 @@ async def update_track(
             )
         ).scalars():
             sub.model_path = track.model_path
+    if body.allow_custom_image is not None:
+        track.allow_custom_image = body.allow_custom_image
     if body.images is not None:
         track.images = [i.model_dump() for i in body.images]
+    if not track.allow_custom_image and not track.images:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "restricted tracks require at least one verified image",
+        )
     if body.ranking_metric is not None:
         track.ranking_metric = body.ranking_metric.strip()
     if body.max_run_minutes is not None:
@@ -1793,34 +1800,16 @@ async def _read_entry(
         entry_recipe.image if entry_recipe is not None
         else body.image.strip() or (str(parsed["image"]) if parsed else "")
     )
-    verified = match_image(track.images, wanted)
-    if verified is None:
-        options = ", ".join(str(i.get("image")) for i in track.images)
-        hint = suggest_image(track.images, wanted)
-        if not wanted:
-            detail = f"pick one of the track's verified images: {options}"
-        elif hint:
-            detail = (
-                f"{wanted} is not a verified image for this track — did you mean "
-                f"{hint['image']}? (verified: {options})"
-            )
-        else:
-            detail = f"{wanted} is not a verified image for this track (verified: {options})"
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
-    engine = str(verified["engine"])
-    if entry_recipe is not None and entry_recipe.engine != engine:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"the recipe is a {entry_recipe.engine} recipe, and {wanted} is verified "
-            f"for {engine} on this track",
-        )
+    image, engine = resolve_track_image(
+        track, wanted, recipe=entry_recipe, engine=body.engine, parsed=parsed,
+    )
 
     if entry_recipe is not None:
         engine_args = entry_recipe.engine_args
         extra_env = entry_recipe.extra_env
         extra_volumes: dict[str, str] = {}
     else:
-        engine_args = _resolved_args(engine, body.engine_args, body.command)
+        engine_args = _resolved_args(engine, body.engine_args, body.command, parsed=parsed)
         # Explicit dicts win (the editor sends rows); a bare pasted command keeps
         # its env and volumes, so an agent posting only `command` loses nothing.
         extra_env = dict(body.extra_env) or (dict(parsed["extra_env"]) if parsed else {})
@@ -1841,46 +1830,12 @@ async def _read_entry(
                 f"{host} → {target}",
             )
 
-    # The engine_args carry the WORLD size (tp×dp×pp). One machine means the
-    # world is the ask; a gang means the world must split evenly across the
-    # nodes and every rank must hold the same slice.
-    if entry_recipe is not None:
-        # The recipe says how many pods and how many cards each asks for. Its
-        # chart spreads a leader/worker group itself (vLLM's too), on one
-        # machine of an LLMService cluster that holds all of them.
-        nodes, per_node = entry_recipe.nodes, entry_recipe.gpus_per_node
-        cards = nodes * per_node
-    else:
-        nodes = max(1, body.machine_count)
-        _require_engine_supports_nodes(engine, nodes)
-        cards = cards_used(engine_args)
-        if cards % nodes:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"the config occupies {cards} cards (tp×dp×pp), which does not divide "
-                f"across {nodes} machines",
-            )
-        per_node = cards // nodes
-    widest = (
-        await session.execute(
-            select(func.max(Machine.gpu_count)).where(Machine.gpu_type == track.gpu_type)
-        )
-    ).scalar() or 0
-    if entry_recipe is not None and cards > widest:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"the recipe's pods claim {cards} cards, but the widest {track.gpu_type} "
-            f"machine has {widest}",
-        )
-    if entry_recipe is None and per_node > widest:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"the config occupies {cards} cards (tp×dp×pp) = {per_node} per machine, "
-            f"but the widest {track.gpu_type} machine has {widest}",
-        )
+    nodes, per_node = await _track_resources(
+        session, track, engine, engine_args, body.machine_count, entry_recipe,
+    )
     await _require_benchmark_can_report(track.benchmark_slug, track.ranking_metric)
     return _Entry(
-        recipe=entry_recipe, engine=engine, image=str(verified["image"]),
+        recipe=entry_recipe, engine=engine, image=image,
         engine_args=engine_args, extra_env=extra_env, extra_volumes=extra_volumes,
         nodes=nodes, per_node=per_node, files=dict(body.files),
         warnings=rule_warnings,
@@ -2130,7 +2085,7 @@ async def enter_run(
             "cluster: a run is entered as the recipe it ran, and only an LLMService "
             "cluster launches a recipe as written",
         )
-    if match_image(track.images or [], config.image) is None:
+    if not track.allow_custom_image and match_image(track.images or [], config.image) is None:
         if principal.user.role != UserRole.ADMIN.value:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,

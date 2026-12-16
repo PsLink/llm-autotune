@@ -354,3 +354,7 @@ async def test_track_target_document_matches_core_target_contract(stack):  # noq
     async with factory() as session:
         doc = await session.run_sync(lambda s: track_target(s, "qwen-a100"))
     assert set(doc) == set(TARGET_DOCUMENT_KEYS)
+    r = await http.get("/api/v1/hub/tracks/qwen-a100")
+    assert r.status_code == 200
+    assert r.json()["allow_custom_image"] is False
+    assert "allow_custom_image" not in r.json()["target"]
