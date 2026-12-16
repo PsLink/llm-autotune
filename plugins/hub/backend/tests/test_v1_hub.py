@@ -256,7 +256,8 @@ async def test_the_old_routes_are_counted_and_point_at_their_successor(stack):  
     assert old.headers["Deprecation"] == "true"
     assert old.headers["Link"] == '</api/v1/hub/tracks>; rel="successor-version"'
     admin_only = await http.get("/api/baseline-hub/recipe-rules")
-    assert "Deprecation" not in admin_only.headers, "no successor yet: counted only"
+    assert admin_only.headers["Deprecation"] == "true"
+    assert admin_only.headers["Link"] == '</api/v1/hub/recipe-rules>; rel="successor-version"'
     assert (await http.get("/api/v1/hub/legacy-calls", headers=as_user)).status_code == 403
     calls = (await http.get("/api/v1/hub/legacy-calls")).json()["items"]
     mine = [c for c in calls if c["route"] == "/api/baseline-hub/tracks" and c["actor"] == "dev"]
@@ -283,3 +284,61 @@ async def test_a_new_version_is_measured_as_the_track_stands_now(stack):  # noqa
     assert old.model_path == "/mnt/disk0/models/Qwen3.8-27B-FP8"
     assert new.model_path == "/mnt/disk0/models/Qwen3.8-27B-moved"
     assert (new.benchmark_slug, new.gpu_type) == (old.benchmark_slug, old.gpu_type)
+
+
+async def test_narrow_hub_metadata_and_v1_admin_routes(stack):  # noqa: F811
+    http, _, as_user = stack
+    await _open_track(http)
+
+    # Narrow machine selector: admin-only and never exposes hosts or SSH fields.
+    assert (await http.get("/api/v1/hub/machines", headers=as_user)).status_code == 403
+    old_machines = await http.get("/api/baseline-hub/pinnable-machines", headers=as_user)
+    assert old_machines.status_code == 403
+    v1_machines = (await http.get("/api/v1/hub/machines")).json()["items"]
+    legacy_machines = (await http.get("/api/baseline-hub/pinnable-machines")).json()
+    assert v1_machines == legacy_machines and v1_machines
+    assert set(v1_machines[0]) == {"id", "name", "gpu_type"}
+
+    # Canonical card types via Hub plugin API.
+    cards = (await http.get("/api/v1/hub/card-types", headers=as_user)).json()["card_types"]
+    assert "A100" in cards
+    legacy_cards = (await http.get("/api/baseline-hub/card-types", headers=as_user)).json()
+    assert legacy_cards["gpu_types"] == cards
+
+    # Track admin edits, retire/reopen, and recipe rules work on /api/v1/hub (admin only).
+    denied = await http.patch(f"{V1}/qwen-a100", json={"notes": "x"}, headers=as_user)
+    assert denied.status_code == 403
+    updated = await http.patch(f"{V1}/qwen-a100", json={"notes": "updated via v1"})
+    assert updated.status_code == 200 and updated.json()["notes"] == "updated via v1"
+
+    retired = await http.post(f"{V1}/qwen-a100/retire")
+    assert retired.status_code == 200 and retired.json()["status"] == "retired"
+    reopened = await http.post(f"{V1}/qwen-a100/reopen")
+    assert reopened.status_code == 200 and reopened.json()["status"] == "open"
+
+    # Recipe rules CRUD on /api/v1/hub.
+    rule_body = {
+        "path": "securityContext.privileged",
+        "match": "equals",
+        "value": True,
+        "topologies": ["single-node"],
+        "severity": "block",
+        "reason": "no privileged pods",
+        "enabled": True,
+    }
+    assert (
+        await http.put("/api/v1/hub/recipe-rules/no-priv", json=rule_body, headers=as_user)
+    ).status_code == 403
+    saved = await http.put("/api/v1/hub/recipe-rules/no-priv", json=rule_body)
+    assert saved.status_code == 200 and saved.json()["name"] == "no-priv"
+    listed_rules = (await http.get("/api/v1/hub/recipe-rules", headers=as_user)).json()["items"]
+    assert any(r["name"] == "no-priv" for r in listed_rules)
+    assert (await http.delete("/api/v1/hub/recipe-rules/no-priv")).status_code == 204
+
+    # Parse endpoint on /api/v1/hub.
+    parsed = await http.post(
+        "/api/v1/hub/parse",
+        headers=as_user,
+        json={"track": "qwen-a100", "command": f"docker run {IMAGE} sglang serve --tp 2"},
+    )
+    assert parsed.status_code == 200 and parsed.json()["engine"] == "sglang"

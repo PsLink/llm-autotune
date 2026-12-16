@@ -119,7 +119,7 @@ from app.evaluation.benchmarks import BenchmarkRefused, ensure_document
 from app.evaluation.bfcl_sweep import BFCLSweepPlan, bfcl_levels, select_bfcl_level
 from app.evaluation.gate import Gate
 from app.evaluation.llmbench import LLMBenchClient, instance_keys, module_reports
-from app.hardware import coerce_gpu_type, normalize_gpu_type
+from app.hardware import GPU_TYPES, coerce_gpu_type, normalize_gpu_type
 from app.ledger.configs import Found as ConfigFound
 from app.ledger.configs import of_run as config_of_run
 from app.ledger.configs import out as config_out
@@ -288,6 +288,7 @@ __all__ = [
     # Engines and configs
     "MODEL_MOUNT",
     "LaunchConfig",
+    "GPU_TYPES",
     "baseline_engine_args",
     "catalog_payload",
     "coerce_gpu_type",

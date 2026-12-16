@@ -20,6 +20,7 @@ from typing import Any
 import anyio
 import yaml
 from app.plugin_api import (
+    GPU_TYPES,
     MODEL_MOUNT,
     Campaign,
     Candidate,
@@ -425,6 +426,24 @@ async def track_defaults(
         ranking_metric=DEFAULT_RANKING_METRIC,
         max_run_minutes=DEFAULT_RUN_MINUTES,
     )
+
+
+@router.get("/pinnable-machines")
+async def pinnable_machines(
+    _: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+) -> list[dict[str, Any]]:
+    """Minimal machine selector list for track pinning (admins only; no hosts or credentials)."""
+    rows = (
+        await session.execute(select(Machine).order_by(Machine.name, Machine.id))
+    ).scalars().all()
+    return [{"id": m.id, "name": m.name, "gpu_type": m.gpu_type or ""} for m in rows]
+
+
+@router.get("/card-types")
+async def card_types(_: Principal = Depends(get_principal)) -> dict[str, list[str]]:
+    """Canonical accelerator card types offered by track and submission forms."""
+    return {"gpu_types": list(GPU_TYPES)}
 
 
 @router.get("/tracks", response_model=list[BaselineTrackOut])
