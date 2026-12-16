@@ -27,6 +27,8 @@ from app.plugin_api import (
     recipe_pod_gpus,
     recipe_problems,
     recipe_shape,
+    split_image,
+    validate_image,
 )
 from fastapi import HTTPException, status
 
@@ -53,25 +55,15 @@ def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
 
 
-def _split_image(reference: str) -> tuple[str, str]:
-    """repository, tag from `repo[:tag][@digest]`; a registry port survives.
-    A digest stays on the tag: the charts render `<repository>:<tag>`, so a
-    tag of `v1@sha256:…` is how a recipe pins one."""
-    ref, at, digest = (reference or "").strip().partition("@")
-    slash, colon = ref.rfind("/"), ref.rfind(":")
-    repository, tag = (ref[:colon], ref[colon + 1 :]) if colon > slash else (ref, "")
-    return repository, f"{tag}{at}{digest}" if digest else tag
-
-
 def image_ref(recipe: Recipe) -> str:
-    """repository:tag, as a track's verified list names an image."""
+    """repository:tag (or repository@digest when tagless), as tracks match images."""
     return _image_ref(recipe)
 
 
 def _image_ref(recipe: Recipe) -> str:
     image = recipe.values.get("image") or {}
     repository, tag = image.get("repository") or "", image.get("tag") or ""
-    return f"{repository}:{tag}" if tag else repository
+    return f"{repository}:{tag}" if tag else recipe.image
 
 
 def read(
@@ -95,10 +87,15 @@ def read(
             "recipe: a prefill/decode (pd) recipe is not a Hub entry yet; the Hub places "
             "one pod or one leader/worker group. Tune it in a campaign instead"
         )
+    explicit_image = ""
     if image.strip() and image.strip() != _image_ref(recipe):
-        repository, tag = _split_image(image)
+        try:
+            explicit_image = validate_image(image)
+            repository, tag, digest = split_image(explicit_image)
+        except ValueError as exc:
+            raise _unprocessable(str(exc)) from exc
         recipe.values["image"] = {"repository": repository, "tag": tag}
-        recipe.image_digest = ""  # it belonged to the image replaced
+        recipe.image_digest = digest
     if not recipe.served_name and served_name:
         recipe.values.setdefault("model", {})["name"] = served_name
     scripted = recipe.values.get("commandOverride") is not None
@@ -117,7 +114,7 @@ def read(
     return EntryRecipe(
         recipe=recipe,
         engine=recipe.engine,
-        image=_image_ref(recipe),
+        image=explicit_image or _image_ref(recipe),
         served_name=recipe.served_name,
         engine_args=dict(read.engine_args),
         extra_env=dict(read.extra_env),

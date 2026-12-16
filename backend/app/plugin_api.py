@@ -62,6 +62,7 @@ from app.control.recipe.command import command_flags as recipe_command_flags
 from app.control.recipe.command import recipe_flags
 from app.control.recipe.importer import NotARecipe
 from app.control.recipe.importer import parse as parse_recipe
+from app.control.recipe.legacy import split_image, validate_image
 from app.control.recipe.model import Recipe
 from app.control.recipe.shape import pod_gpus as recipe_pod_gpus
 from app.control.recipe.shape import shape as recipe_shape
@@ -252,6 +253,8 @@ __all__ = [
     "recipe_problems",
     "recipe_warnings",
     "recipe_shape",
+    "split_image",
+    "validate_image",
     # What a run ran, as a recipe with its image, and its identity with its files
     "check_launch_files",
     "config_hash",

@@ -633,8 +633,15 @@ def _variant_from_recipe(
             # The tag already names the digest (a chart without a digest key
             # pulls "<repository>:<tag>"): a second copy only adds a diff.
             image.pop("digest", None)
-        elif re.fullmatch(r"sha256:[a-f0-9]{64}", digest or ""):
-            image["digest"] = digest
+        elif digest:
+            if re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                image["digest"] = digest
+            else:
+                image.pop("digest", None)
+                errors.append(
+                    f"{vid}: the catalog accepts only sha256 image digests"
+                    f" (got {digest.partition(':')[0] or digest})"
+                )
         if (
             (not _RELEASE_TAG.match(tag) or _DEV_WORDS.search(tag))
             and "digest" not in image

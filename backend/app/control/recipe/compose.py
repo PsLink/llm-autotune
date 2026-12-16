@@ -233,10 +233,18 @@ def site_layer(recipe: Recipe, site: Site) -> dict[str, Any]:
         # renders as it did before the key existed, on any chart version. A
         # recipe that names the resource itself keeps its own.
         out.setdefault("model", {})["gpuResource"] = site.gpu_resource
-    repository = ((recipe.values.get("image") or {}).get("repository")) or ""
+    img = recipe.values.get("image") or {}
+    repository = img.get("repository") or ""
+    tag = str(img.get("tag") or "").strip()
     mirrored = mirror_image(repository, site.image_mirror)
     if repository and mirrored != repository:
         out["image"] = {"repository": mirrored}
+    if recipe.image_digest and "@" not in tag:
+        # Charts render `<repository>:<tag>`. Pinning `@digest` onto the tag
+        # keeps both digest-only and tag+digest recipes pinned at pull time
+        # while the stored recipe keeps `values.image.tag` and `image_digest`
+        # cleanly separated.
+        out.setdefault("image", {})["tag"] = f"{tag or 'latest'}@{recipe.image_digest}"
     if site.node_selector:
         out["nodeSelector"] = dict(site.node_selector)
     if site.tolerations:
