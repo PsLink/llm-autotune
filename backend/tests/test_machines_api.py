@@ -176,9 +176,8 @@ async def test_a_node_group_member_is_taken_out_of_its_group_first(client):
 # -- the guard ----------------------------------------------------------------
 
 
-async def test_active_or_draft_campaign_blocks_edit_and_delete(client):
-    for status in (CampaignStatus.ACTIVE.value, CampaignStatus.DRAFT.value,
-                   CampaignStatus.SCHEDULED.value, CampaignStatus.PAUSED.value):
+async def test_a_running_or_scheduled_campaign_blocks_edit_and_delete(client):
+    for status in (CampaignStatus.ACTIVE.value, CampaignStatus.SCHEDULED.value):
         m = await _machine(client, f"nv-{status}")
         await _pin_campaign(client.factory, f"nv-{status}", status)
 
@@ -189,7 +188,25 @@ async def test_active_or_draft_campaign_blocks_edit_and_delete(client):
 
         delete = await client.delete(f"/api/machines/{m['id']}")
         assert delete.status_code == 409, status
-        assert "active/draft" in delete.json()["detail"]
+        assert "running or scheduled" in delete.json()["detail"]
+
+
+async def test_a_frozen_or_never_run_campaign_does_not_block(client):
+    """A paused campaign is frozen: the platform must not act on the machine on
+    its behalf (orchestrator.lifecycle.campaigns_using leaves PAUSED out for the
+    same reason), and a draft never ran. Neither may hold the fleet hostage —
+    on an install where campaigns are retired there is no route left to close
+    one, so counting them refused every removal for ever."""
+    for status in (CampaignStatus.PAUSED.value, CampaignStatus.DRAFT.value):
+        m = await _machine(client, f"nv-{status}")
+        await _pin_campaign(client.factory, f"nv-{status}", status)
+
+        put = await client.put(f"/api/machines/{m['id']}",
+                               json={"name": f"nv-{status}", "host": "h", "gpu_count": 2})
+        assert put.status_code == 200, status
+
+        delete = await client.delete(f"/api/machines/{m['id']}")
+        assert delete.status_code == 200, status
 
 
 async def test_a_finished_campaign_does_not_block(client):

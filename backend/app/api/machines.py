@@ -267,18 +267,37 @@ async def probe_capacity(
     }
 
 
-async def _blocking_campaigns(session: AsyncSession, machine: Machine) -> list[str]:
-    """Names of not-yet-finished campaigns pinned to this machine.
+# The campaign states that still speak for a machine: ones the platform may
+# act on it for. The same two `orchestrator.lifecycle.campaigns_using` acts on,
+# and PAUSED is left out for the reason given there — a paused campaign is
+# frozen, and the platform must not touch the machine on its behalf. DRAFT
+# never ran and has no schedule to wake it.
+CAMPAIGN_STATES_HOLDING_A_MACHINE = (
+    CampaignStatus.ACTIVE.value,
+    CampaignStatus.SCHEDULED.value,
+)
 
-    A machine is not safe to edit or remove while a campaign that names it could
-    still run on it — editing its capacity/selector would move the ground under a
-    live search, and removing it (or renaming it) would break the pin. DONE
-    campaigns are history and never block; a campaign with an empty machine list
-    runs anywhere and pins nothing, so it does not count as "on this resource".
+
+async def _blocking_campaigns(session: AsyncSession, machine: Machine) -> list[str]:
+    """Names of campaigns that still speak for this machine.
+
+    A machine is not safe to edit or remove while a campaign that names it may
+    still run on it — editing its capacity/selector would move the ground under
+    a live search, and removing it (or renaming it) would break the pin. A
+    campaign with an empty machine list runs anywhere and pins nothing, so it
+    does not count as "on this resource".
+
+    Only ACTIVE and SCHEDULED count. A frozen campaign (PAUSED), one that never
+    ran (DRAFT) and history (DONE) do not, which also keeps the fleet editable
+    on an install where campaigns are retired: there is no route left to close
+    one, so counting them refused every edit and removal for ever, while
+    advising a menu the UI no longer has.
     """
     rows = (
         await session.execute(
-            select(Campaign).where(Campaign.status != CampaignStatus.DONE.value)
+            select(Campaign).where(
+                Campaign.status.in_(CAMPAIGN_STATES_HOLDING_A_MACHINE)
+            )
         )
     ).scalars().all()
     return [c.name for c in rows if machine.name in (c.machine_names or [])]
@@ -291,9 +310,8 @@ def _guard_in_use(machine: Machine, blocking: list[str], verb: str) -> None:
     if blocking:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"cannot {verb} {machine.name}: {len(blocking)} active/draft campaign(s) "
-            f"pinned to it ({', '.join(blocking)}). Close them first: ⋯ ▸ Mark as done, "
-            "or ⋯ ▸ Delete for one that never ran.",
+            f"cannot {verb} {machine.name}: {len(blocking)} running or scheduled "
+            f"campaign(s) name it ({', '.join(blocking)}). Pause or finish them first.",
         )
     if machine.state == MachineState.RESERVED.value:
         raise HTTPException(

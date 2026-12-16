@@ -203,19 +203,34 @@ async def test_deleting_a_group_never_touches_the_machines(client):
     assert (await client.get("/api/machine-groups")).json() == []
 
 
+async def _campaign_across(factory, status: str) -> None:
+    async with factory() as session:
+        session.add(Campaign(
+            owner_id=1, name="c", engine="sglang", image="i", model_path="/m",
+            served_model_name="m", search_space={}, node_group="pair", status=status,
+        ))
+        await session.commit()
+
+
 async def test_deleting_is_refused_while_a_campaign_deploys_across_it(client):
     await _machine(client, "node-1")
     await _machine(client, "node-2")
     created = (await _group(client)).json()
-    async with client.factory() as session:
-        session.add(Campaign(
-            owner_id=1, name="c", engine="sglang", image="i", model_path="/m",
-            served_model_name="m", search_space={}, node_group="pair", status="draft",
-        ))
-        await session.commit()
+    await _campaign_across(client.factory, "active")
     resp = await client.delete(f"/api/machine-groups/{created['id']}")
     assert resp.status_code == 409
     assert "campaign" in resp.json()["detail"]
+
+
+async def test_deleting_is_allowed_while_only_a_frozen_campaign_names_it(client):
+    """Paused is frozen and draft never ran, so neither speaks for the group —
+    the same rule the machine guard follows. On an install where campaigns are
+    retired nothing can close one, and the group could never be dissolved."""
+    await _machine(client, "node-1")
+    await _machine(client, "node-2")
+    created = (await _group(client)).json()
+    await _campaign_across(client.factory, "paused")
+    assert (await client.delete(f"/api/machine-groups/{created['id']}")).status_code == 200
 
 
 # -- editing ------------------------------------------------------------------
