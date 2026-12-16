@@ -139,6 +139,7 @@ export interface Cluster {
   chart_credentials_secret: string
   endpoint: 'dns' | 'nodeport'
   image_mirror: string
+  weights_probe_image: string
   site_values: string
   /** The scheduler engine pods name; empty = the cluster's default. LLMService runs. */
   scheduler_name: string
@@ -200,6 +201,7 @@ export interface ClusterInput {
   chart_credentials_secret?: string
   endpoint?: string
   image_mirror?: string
+  weights_probe_image?: string
   site_values?: string
   scheduler_name?: string
   gpu_request_resource?: string

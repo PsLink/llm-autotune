@@ -2346,8 +2346,9 @@ class K8sDriver(DeploymentDriver):
         def unknown(detail: str) -> list[dict[str, Any]]:
             return [{"node": machine.name, "present": None, "detail": detail}]
 
-        if not model_path or not image:
-            return unknown("nothing to check: no weights path or no image")
+        if not model_path:
+            return unknown("nothing to check: no weights path")
+        probe_image = weights_probe_image(self.settings, image)
         selector = (machine.node_selector or self.settings.k8s_node_selector).strip()
         if not selector:
             return unknown("no node selector set, so the machine's nodes are unknown")
@@ -2368,7 +2369,7 @@ class K8sDriver(DeploymentDriver):
         targets = names[:1] if shared else names
         s = self.settings
         token = secrets.token_hex(4)
-        images = [("engine", "Container image", "image", image)]
+        images = [("engine", "Container image", "image", probe_image)]
         jobs: dict[str, tuple[str, bool]] = {}
         try:
             for i, node in enumerate(targets):
@@ -2441,9 +2442,10 @@ class K8sDriver(DeploymentDriver):
         jobs: dict[str, tuple[dict, bool]] = {}
         if images:
             jobs[name] = render_preflight_job(name, machine, images, "", s)
-        if model_path and image:
+        if model_path:
+            model_images = [("engine", "Container image", "image", weights_probe_image(s, image))]
             jobs[f"{name}-model"] = render_preflight_job(
-                f"{name}-model", machine, images[:1], model_path, s)
+                f"{name}-model", machine, model_images, model_path, s)
         if not jobs:
             return []
         try:
@@ -2554,6 +2556,22 @@ def _weights_mount(
     )
 
 
+DEFAULT_WEIGHTS_PROBE_IMAGE = "docker.io/library/busybox:1.37.0"
+
+
+def weights_probe_image(settings: Settings | K8sClusterSettings, image: str = "") -> str:
+    """Image used for a Kubernetes weights probe when no engine image is named.
+
+    Uses the explicit image if provided, else the cluster/install fallback
+    (`k8s_weights_probe_image`), else busybox. `render_preflight_job` still
+    applies `k8s_image_mirror` to the resolved reference."""
+    return (
+        (image or "").strip()
+        or (getattr(settings, "k8s_weights_probe_image", "") or "").strip()
+        or DEFAULT_WEIGHTS_PROBE_IMAGE
+    )
+
+
 def render_preflight_job(
     name: str,
     machine: MachineInfo,
@@ -2570,6 +2588,8 @@ def render_preflight_job(
     any pull, so a pull that starts proves the path. On a weights claim the
     engine container looks for the path itself and says so in its log — the
     second value returned."""
+    from app.control.recipe.compose import mirror_ref
+
     volumes: list[dict[str, Any]] = []
     mounts: list[dict[str, Any]] = []
     command = "exit 0"
@@ -2580,11 +2600,13 @@ def render_preflight_job(
             target = shlex.quote(target)
             command = f"if [ -e {target} ]; then echo model-present; else echo model-missing; fi"
             reads_log = True
+    mirror = (getattr(settings, "k8s_image_mirror", "") or "").strip()
     containers = []
     for container_name, _, _, ref in images:
+        resolved_ref = mirror_ref(ref, mirror) if container_name == "engine" and mirror else ref
         container: dict[str, Any] = {
             "name": container_name,
-            "image": ref,
+            "image": resolved_ref,
             "command": ["sh", "-c", command if container_name == "engine" else "exit 0"],
             # No cards: keep the NVIDIA runtime from handing it every GPU on the
             # node because the image says "all".

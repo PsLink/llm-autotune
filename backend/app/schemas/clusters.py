@@ -36,6 +36,7 @@ class ClusterIn(BaseModel):
     chart_credentials_secret: str = Field("", max_length=253)
     endpoint: EndpointMode = "dns"
     image_mirror: str = Field("", max_length=255)
+    weights_probe_image: str = Field("", max_length=255)
     site_values: str = ""
     scheduler_name: str = Field("", max_length=253)
     gpu_request_resource: str = Field("", max_length=253)
@@ -75,7 +76,7 @@ class ClusterIn(BaseModel):
             raise ValueError("must not be empty")
         return v.strip()
 
-    @field_validator("namespace")
+    @field_validator("namespace", "weights_probe_image")
     @classmethod
     def _strip(cls, v: str) -> str:
         return v.strip()
@@ -145,6 +146,7 @@ class ClusterOut(BaseModel):
     chart_credentials_secret: str = ""
     endpoint: str = "dns"
     image_mirror: str = ""
+    weights_probe_image: str = ""
     site_values: str = ""
     scheduler_name: str = ""
     gpu_request_resource: str = ""

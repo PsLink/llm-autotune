@@ -1066,6 +1066,8 @@ const zh: typeof en = {
     chartCredentials: 'chart 拉取 Secret',
     imageMirror: '镜像仓库镜像',
     imageMirrorHint: '所有引擎镜像的仓库前缀。留空 = 按原名拉取。',
+    weightsProbeImage: '权重探测镜像',
+    weightsProbeImageHint: '未指定引擎镜像时，Kubernetes 权重探测使用的基础 shell 镜像（需包含 sh 和 test）。留空 = 使用安装配置（默认 busybox）。',
     gpuRequestResource: '申请卡的资源名',
     gpuRequestResourceHint: '引擎 pod 申请卡时用的资源名。当它和统计节点卡数的资源名（GPU / NPU 资源名）不同时填写：自带 scheduler 的 device plugin 会用自己的名字分配卡，例如 volcano.sh/Ascend910B4-1。留空 = 使用 GPU / NPU 资源名。',
     schedulerName: 'Scheduler',

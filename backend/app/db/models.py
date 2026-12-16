@@ -303,6 +303,9 @@ class Cluster(Base):
     # "dns" (the benchmark is in this cluster) or "nodeport" (opt-in).
     endpoint: Mapped[str] = mapped_column(String(16), default="dns", server_default="dns")
     image_mirror: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    # Fallback image for Kubernetes weights-presence probes when no engine image
+    # is given. Empty = the install's AUTOTUNE_K8S_WEIGHTS_PROBE_IMAGE (or busybox).
+    weights_probe_image: Mapped[str] = mapped_column(String(255), default="", server_default="")
     # Chart values for every engine on this cluster, as JSON text.
     site_values: Mapped[str] = mapped_column(Text, default="", server_default="")
     # The scheduler engine pods name ("" = the cluster's default), and the

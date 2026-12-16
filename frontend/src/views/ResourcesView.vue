@@ -138,6 +138,7 @@ const emptyClusterForm = () => ({
   chart_credentials_secret: '',
   endpoint: 'dns',
   image_mirror: '',
+  weights_probe_image: '',
   site_values: '',
   scheduler_name: '',
   gpu_request_resource: '',
@@ -216,7 +217,7 @@ const emptyNewCluster = () => ({
   node_host: '', service_nodeport: 0,
   runtime_class: 'nvidia', gpu_resource: 'nvidia.com/gpu',
   gpu_product_label: 'nvidia.com/gpu.product', tolerations: '',
-  image_pull_secrets: '', node_selector: '', policy_node_selector: '',
+  image_pull_secrets: '', weights_probe_image: '', node_selector: '', policy_node_selector: '',
   chart_repo: '', image_mirror: '',
   scheduler_name: '', gpu_request_resource: '',
   pod_labels: '', pod_annotations: '',
@@ -632,6 +633,7 @@ function clusterFormOf(c: Cluster) {
     chart_credentials_secret: c.chart_credentials_secret ?? '',
     endpoint: c.endpoint ?? 'dns',
     image_mirror: c.image_mirror ?? '',
+    weights_probe_image: c.weights_probe_image ?? '',
     site_values: c.site_values ?? '',
     scheduler_name: c.scheduler_name ?? '',
     gpu_request_resource: c.gpu_request_resource ?? '',
@@ -1429,6 +1431,14 @@ onMounted(() => {
               <el-form-item :label="t('resources.pullSecrets')">
                 <el-input v-model="newCluster.image_pull_secrets" class="mono" :placeholder="t('resources.none')" />
               </el-form-item>
+              <el-form-item>
+                <template #label>
+                  {{ t('resources.weightsProbeImage') }}
+                  <InfoHint>{{ t('resources.weightsProbeImageHint') }}</InfoHint>
+                </template>
+                <el-input v-model.trim="newCluster.weights_probe_image" class="mono"
+                  :placeholder="t('resources.installSetting')" />
+              </el-form-item>
               <template v-if="newCluster.workload_kind === 'llmservice'">
                 <el-form-item :label="t('resources.chartRepo')">
                   <el-input v-model.trim="newCluster.chart_repo" class="mono"
@@ -1761,6 +1771,14 @@ onMounted(() => {
                   <InfoHint :width="360"><span v-html="t('resources.policySelectorHint')" /></InfoHint>
                 </template>
                 <el-input v-model="clusterForm.policy_node_selector" class="mono"
+                  :placeholder="t('resources.installSetting')" />
+              </el-form-item>
+              <el-form-item>
+                <template #label>
+                  {{ t('resources.weightsProbeImage') }}
+                  <InfoHint>{{ t('resources.weightsProbeImageHint') }}</InfoHint>
+                </template>
+                <el-input v-model.trim="clusterForm.weights_probe_image" class="mono"
                   :placeholder="t('resources.installSetting')" />
               </el-form-item>
               <el-form-item>
