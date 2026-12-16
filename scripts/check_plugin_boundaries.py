@@ -68,6 +68,19 @@ def main() -> int:
                 if token in text:
                     rel = py.relative_to(ROOT)
                     gaps.append(f"{name}: {rel} references Core-only infra token {token!r}")
+    hub_frontend = PLUGINS / "hub" / "frontend"
+    if hub_frontend.exists():
+        gaps.append(
+            "hub: plugins/hub/frontend must not exist; Hub UI lives exclusively in baseline-hub"
+        )
+    for fe in sorted(PLUGINS.glob("*/frontend/**/*")):
+        if (
+            fe.is_file()
+            and fe.suffix in {".ts", ".tsx", ".vue", ".js", ".mjs"}
+            and "hub/public" in fe.read_text()
+        ):
+            rel = fe.relative_to(ROOT)
+            gaps.append(f"{rel} imports retired hub/public frontend module")
     for gap in gaps:
         print(gap)
     if not gaps:
