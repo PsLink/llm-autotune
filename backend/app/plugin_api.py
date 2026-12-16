@@ -62,6 +62,7 @@ from app.control.recipe.command import command_flags as recipe_command_flags
 from app.control.recipe.command import recipe_flags
 from app.control.recipe.importer import NotARecipe
 from app.control.recipe.importer import parse as parse_recipe
+from app.control.recipe.legacy import split_image, validate_image
 from app.control.recipe.model import Recipe
 from app.control.recipe.shape import pod_gpus as recipe_pod_gpus
 from app.control.recipe.shape import shape as recipe_shape
@@ -118,7 +119,7 @@ from app.evaluation.benchmarks import BenchmarkRefused, ensure_document
 from app.evaluation.bfcl_sweep import BFCLSweepPlan, bfcl_levels, select_bfcl_level
 from app.evaluation.gate import Gate
 from app.evaluation.llmbench import LLMBenchClient, instance_keys, module_reports
-from app.hardware import coerce_gpu_type, normalize_gpu_type
+from app.hardware import GPU_TYPES, coerce_gpu_type, normalize_gpu_type
 from app.ledger.configs import Found as ConfigFound
 from app.ledger.configs import of_run as config_of_run
 from app.ledger.configs import out as config_out
@@ -149,6 +150,7 @@ from app.schemas.agent import (
 from app.schemas.core import MachineWarningOut, UserOut
 from app.schemas.launch import check_launch_files
 from app.staging import SCREEN, VERIFY
+from app.workspaces.targets import TARGET_DOCUMENT_KEYS
 
 __all__ = [
     # Hooks and the plugin itself
@@ -252,6 +254,8 @@ __all__ = [
     "recipe_problems",
     "recipe_warnings",
     "recipe_shape",
+    "split_image",
+    "validate_image",
     # What a run ran, as a recipe with its image, and its identity with its files
     "check_launch_files",
     "config_hash",
@@ -285,6 +289,7 @@ __all__ = [
     # Engines and configs
     "MODEL_MOUNT",
     "LaunchConfig",
+    "GPU_TYPES",
     "baseline_engine_args",
     "catalog_payload",
     "coerce_gpu_type",
@@ -325,6 +330,7 @@ __all__ = [
     "BenchmarkPart",
     "ResultsHeadline",
     "RunBundle",
+    "TARGET_DOCUMENT_KEYS",
     "benchmark_part",
     "launch_part",
     "load_run",

@@ -268,6 +268,11 @@ class Settings(BaseSettings):
     # The site's engine-image mirror ("" = as written): an image is pulled as
     # <mirror>/<last path component>, swiss's rule for the same images.
     k8s_image_mirror: str = ""
+    # Fallback container image (providing `sh` and `test`) for Kubernetes
+    # weights probes when no engine image is named (e.g. custom-image tracks
+    # without recommended images). Empty = docker.io/library/busybox:1.37.0
+    # (rewritten through k8s_image_mirror when set).
+    k8s_weights_probe_image: str = ""
     # Chart values every engine on this cluster gets (JSON), under the run's
     # own: resources a quota demands, securityContext, shm.
     k8s_site_values: str = ""

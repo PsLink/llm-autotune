@@ -398,6 +398,7 @@ def _register_local_cluster(engine) -> None:
                 chart_credentials_secret=settings.k8s_chart_credentials_secret,
                 endpoint=settings.k8s_endpoint or "dns",
                 image_mirror=settings.k8s_image_mirror,
+                weights_probe_image=settings.k8s_weights_probe_image,
                 site_values=settings.k8s_site_values,
                 scheduler_name=settings.k8s_scheduler_name,
                 gpu_request_resource=settings.k8s_gpu_request_resource,

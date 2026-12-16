@@ -1,15 +1,15 @@
 """The Hub on the product API: /api/v1/hub (docs/rework/api-reference.md, "Hub plugin").
 
-Tracks, their entries and their boards, for the new Hub frontend. Every
-answer is read through the same code as the Hub's own pages (`board.rank`,
-`enter_track`), so a board here ranks exactly as the page does. An entry is
-measured by a platform job; `/entries/{id}/job` follows it.
+Tracks, their entries and their boards, for the standalone Baseline Hub client.
+Every answer is read through the same code as the Hub's canonical handlers
+(`board.rank`, `enter_track`, `tracks_api`, `templates_api`, `recipe_rules_api`),
+so boards, policies and admin operations behave identically everywhere. An entry
+is measured by a platform job; `/entries/{id}/job` follows it.
 
-The rest of what the standalone Hub app calls is here too: cancel an entry,
-a new version of one (`from`), the submission check, the track's benchmark,
-templates, defaults, the engine flag catalog and the leaderboard across
-tracks. Each answers through the old route's own code. Creating and changing
-tracks (the admin pages) stays on /api/baseline-hub for now.
+All Hub operations — reads, submissions, track administration, templates, recipe
+rules, weights checks, and narrow Hub metadata (`machines`, `card-types`) — live
+here so clients only need the Hub plugin API and never reach into raw Core admin
+endpoints like `/api/machines`.
 """
 
 from __future__ import annotations
@@ -18,20 +18,24 @@ import json
 from typing import Any
 
 from app.plugin_api import (
+    GPU_TYPES,
     ApiError,
     ConfigRecord,
     Job,
+    Machine,
     Principal,
     direction,
     get_async_session,
     get_principal,
     job_out,
+    require_admin_principal,
 )
-from fastapi import APIRouter, Body, Depends, Header, Query
+from fastapi import APIRouter, Body, Depends, Header, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autotune_hub import board
+from autotune_hub.api import recipe_rules as recipe_rules_api
 from autotune_hub.api import submissions as submissions_api
 from autotune_hub.api import templates as templates_api
 from autotune_hub.api import tracks as tracks_api
@@ -42,7 +46,33 @@ from autotune_hub.models import (
     BaselineSubmissionStatus,
     BaselineTrack,
 )
-from autotune_hub.schemas import BaselineResubmit, TrackEntryCreate, TrackEntryPreflight
+from autotune_hub.schemas import (
+    BaselineResubmit,
+    BaselineTrackCreate,
+    BaselineTrackOut,
+    BaselineTrackUpdate,
+    MachineWeights,
+    ParamsRollout,
+    ParamsRolloutOut,
+    RecipeRuleIn,
+    RecipeRuleOut,
+    TemplateSyncIn,
+    TemplateSyncOut,
+    TrackAdoptResult,
+    TrackBenchmarkSet,
+    TrackEntryCreate,
+    TrackEntryPreflight,
+    TrackGateSet,
+    TrackParamsSet,
+    TrackRedlinesSet,
+    TrackReferencePlan,
+    TrackReferenceSet,
+    TrackTemplateCheck,
+    TrackTemplateDetail,
+    TrackTemplateFlags,
+    TrackTemplateIn,
+    WeightsCheckIn,
+)
 
 router = APIRouter(prefix="/v1/hub", tags=["Hub plugin"])
 
@@ -567,11 +597,22 @@ async def get_benchmark(
 
 @router.get("/templates", summary="The benchmark templates a track can be created from")
 async def list_templates(
+    all: bool = False,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal = Depends(get_principal),
 ):
-    rows = await templates_api.track_templates(False, principal, session)
+    rows = await templates_api.track_templates(all, principal, session)
     return {"items": [r.model_dump() if hasattr(r, "model_dump") else r for r in rows]}
+
+
+@router.post("/templates/check", response_model=TrackTemplateCheck,
+             summary="Validate a track benchmark template YAML without saving")
+async def check_template(
+    body: TrackTemplateIn,
+    name: str = Query(""),
+    principal: Principal = Depends(require_admin_principal),
+):
+    return await templates_api.check_track_template(body, name, principal)
 
 
 @router.get("/templates/{name}", summary="One template: its YAML and the tracks made from it")
@@ -581,6 +622,266 @@ async def get_template(
     principal: Principal = Depends(get_principal),
 ):
     return await templates_api.get_track_template(name, principal, session)
+
+
+@router.put("/templates/{name}", response_model=TrackTemplateDetail,
+            summary="Create or replace a benchmark template")
+async def save_template(
+    name: str,
+    body: TrackTemplateIn,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await templates_api.save_track_template(name, body, principal, session)
+
+
+@router.patch("/templates/{name}", response_model=TrackTemplateDetail,
+              summary="Toggle listed/default flags on a benchmark template")
+async def flag_template(
+    name: str,
+    body: TrackTemplateFlags,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await templates_api.flag_track_template(name, body, principal, session)
+
+
+@router.delete("/templates/{name}", status_code=status.HTTP_204_NO_CONTENT,
+               summary="Delete an unused benchmark template")
+async def delete_template(
+    name: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await templates_api.delete_track_template(name, principal, session)
+
+
+@router.get("/recipe-rules", summary="Recipe rules enforced on Hub entries and catalog exports")
+async def list_recipe_rules(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    rows = await recipe_rules_api.recipe_rules(principal, session)
+    return {"items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.put("/recipe-rules/{name}", response_model=RecipeRuleOut,
+            summary="Create or update a recipe rule")
+async def save_recipe_rule(
+    name: str,
+    body: RecipeRuleIn,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await recipe_rules_api.save_recipe_rule(name, body, principal, session)
+
+
+@router.delete("/recipe-rules/{name}", status_code=status.HTTP_204_NO_CONTENT,
+               summary="Delete a recipe rule")
+async def delete_recipe_rule(
+    name: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await recipe_rules_api.delete_recipe_rule(name, principal, session)
+
+
+@router.get("/machines", summary="Minimal machine selector list for track pinning (admins only)")
+async def list_machines(
+    _: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    rows = (
+        await session.execute(select(Machine).order_by(Machine.name, Machine.id))
+    ).scalars().all()
+    return {"items": [{"id": m.id, "name": m.name, "gpu_type": m.gpu_type or ""} for m in rows]}
+
+
+@router.get("/card-types", summary="Canonical accelerator card types offered by Hub forms")
+async def list_card_types(_: Principal = Depends(get_principal)):
+    return {"card_types": list(GPU_TYPES)}
+
+
+@router.post("/parse", summary="Compile a pasted launch command into structured Hub fields")
+async def parse_command(
+    body: dict[str, Any] = Body(...),
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await submissions_api.parse_command(body, principal, session)
+
+
+# -- track administration (admins only) ----------------------------------------------
+
+
+@router.post("/tracks", response_model=BaselineTrackOut, status_code=status.HTTP_201_CREATED,
+             summary="Create a new Baseline Hub track")
+async def create_track(
+    body: BaselineTrackCreate,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.create_track(body, principal, session)
+
+
+@router.patch("/tracks/{slug}", response_model=BaselineTrackOut,
+              summary="Update a track's editable settings")
+async def update_track(
+    slug: str,
+    body: BaselineTrackUpdate,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.update_track(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/gate", response_model=BaselineTrackOut,
+             summary="Change a track's SLO gate")
+async def set_track_gate(
+    slug: str,
+    body: TrackGateSet,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.set_track_gate(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/retry-benchmark", response_model=BaselineTrackOut,
+             summary="Retry creating/binding a draft track's benchmark")
+async def retry_benchmark(
+    slug: str,
+    body: dict[str, Any] | None = Body(default=None),
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.retry_benchmark(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/benchmark", response_model=BaselineTrackOut,
+             summary="Replace or rebind a track's LLMBench benchmark")
+async def set_track_benchmark(
+    slug: str,
+    body: TrackBenchmarkSet,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.set_track_benchmark(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/reference", response_model=TrackReferencePlan,
+             summary="Preview or confirm a track's reference baseline entry")
+async def confirm_reference(
+    slug: str,
+    body: TrackReferenceSet,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.confirm_reference(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/redlines", response_model=BaselineTrackOut,
+             summary="Adjust a track's quality redlines")
+async def set_track_redlines(
+    slug: str,
+    body: TrackRedlinesSet,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.set_track_redlines(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/params", response_model=BaselineTrackOut,
+             summary="Edit LLMBench module parameters for a track")
+async def set_track_params(
+    slug: str,
+    body: TrackParamsSet,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.set_track_params(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/template-sync", response_model=TemplateSyncOut,
+             summary="Sync a track's benchmark with its template")
+async def track_template_sync(
+    slug: str,
+    body: TemplateSyncIn,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.track_template_sync(slug, body, principal, session)
+
+
+@router.post("/tracks/{slug}/retire", response_model=BaselineTrackOut,
+             summary="Retire an open track")
+async def retire_track(
+    slug: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.retire_track(slug, principal, session)
+
+
+@router.post("/tracks/{slug}/reopen", response_model=BaselineTrackOut,
+             summary="Reopen a retired track")
+async def reopen_track(
+    slug: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.reopen_track(slug, principal, session)
+
+
+@router.post("/tracks/{slug}/adopt-submissions", response_model=TrackAdoptResult,
+             summary="Adopt matching free-form submissions into a track")
+async def adopt_submissions(
+    slug: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.adopt_submissions(slug, principal, session)
+
+
+@router.post("/tracks/{slug}/weights/check", response_model=list[MachineWeights],
+             summary="Recheck weights presence on every candidate machine for a track")
+async def recheck_weights(
+    slug: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.recheck_weights(slug, principal, session)
+
+
+@router.post("/weights-check", response_model=list[MachineWeights],
+             summary="Probe weights presence before creating a track")
+async def check_weights_now(
+    body: WeightsCheckIn,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.check_weights_now(body, principal, session)
+
+
+@router.post("/params-rollout", response_model=ParamsRolloutOut,
+             summary="Roll out benchmark parameter changes across multiple tracks")
+async def params_rollout(
+    body: ParamsRollout,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await tracks_api.params_rollout(body, principal, session)
+
+
+@router.post("/tracks/{slug}/entries/{entry_id}/set-reference",
+             summary="Toggle whether a track entry is marked as a baseline reference")
+async def set_entry_reference(
+    slug: str,
+    entry_id: str,
+    principal: Principal = Depends(require_admin_principal),
+    session: AsyncSession = Depends(get_async_session),
+):
+    sub = await _entry_or_404(session, slug, entry_id)
+    return await submissions_api.set_reference(sub.id, principal, session)
 
 
 @router.get("/track-defaults", summary="What a new track starts from")

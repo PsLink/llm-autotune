@@ -9,8 +9,8 @@ and each plugin's lint settings keep it that way.
 
 | Plugin | What it adds |
 | --- | --- |
-| `hub` | The Baseline Hub: tracks (a model on a card type, measured by a locked benchmark), entries measured by jobs, boards, recipe rules, contest forwarding. Its API is `/api/v1/hub` (the older `/api/baseline-hub` is deprecated). `hub/frontend` holds its pages; `hub/agent_skills` a performance-report skill. |
-| `pricing` | Model prices and the revenue board. Requires `hub`. |
+| `hub` | The Baseline Hub backend plugin: tracks (a model on a card type, measured by a locked benchmark), entries measured by jobs, boards, recipe rules, contest forwarding. Its API is `/api/v1/hub` (the older `/api/baseline-hub` is deprecated). Hub web UI lives exclusively in the standalone `modelsphere/baseline-hub` repository; `hub/agent_skills` holds a performance-report skill. |
+| `pricing` | Model prices and the revenue board backend API (`pricing/frontend` keeps only the standalone `/model-prices` table; Hub track pricing slots live in `baseline-hub` behind `HUB_PRICING_ENABLED`). Requires `hub`. |
 | `autoreport` | LLM-written reports of a track's results. |
 | `testing` | Test helpers the plugins' tests share; never installed in an image. |
 

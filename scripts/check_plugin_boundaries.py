@@ -15,6 +15,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ROOT / "plugins"
 
+# Infrastructure / cluster-driver knobs belong in Core (`backend/app`), never in plugins.
+FORBIDDEN_PLUGIN_TOKENS = (
+    "AUTOTUNE_K8S_",
+    "AUTOTUNE_HUB_WEIGHTS_PROBE_IMAGE",
+    "docker.io/library/busybox",
+    "busybox:",
+)
+
 
 def modules(package_dir: Path, prefix: str) -> set[str]:
     return {
@@ -54,6 +62,25 @@ def main() -> int:
         missing = wanted - banned
         if missing:
             gaps.append(f"{name}: not banned: {', '.join(sorted(missing))}")
+        for py in sorted(package.rglob("*.py")):
+            text = py.read_text()
+            for token in FORBIDDEN_PLUGIN_TOKENS:
+                if token in text:
+                    rel = py.relative_to(ROOT)
+                    gaps.append(f"{name}: {rel} references Core-only infra token {token!r}")
+    hub_frontend = PLUGINS / "hub" / "frontend"
+    if hub_frontend.exists():
+        gaps.append(
+            "hub: plugins/hub/frontend must not exist; Hub UI lives exclusively in baseline-hub"
+        )
+    for fe in sorted(PLUGINS.glob("*/frontend/**/*")):
+        if (
+            fe.is_file()
+            and fe.suffix in {".ts", ".tsx", ".vue", ".js", ".mjs"}
+            and "hub/public" in fe.read_text()
+        ):
+            rel = fe.relative_to(ROOT)
+            gaps.append(f"{rel} imports retired hub/public frontend module")
     for gap in gaps:
         print(gap)
     if not gaps:

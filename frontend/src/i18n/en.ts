@@ -1086,6 +1086,8 @@ export default {
     chartCredentials: 'Chart pull Secret',
     imageMirror: 'Image registry mirror',
     imageMirrorHint: 'Registry prefix for every engine image. Empty = pull as named.',
+    weightsProbeImage: 'Weights probe image',
+    weightsProbeImageHint: 'Fallback shell image (with sh and test) used by Kubernetes weights probes when no engine image is provided. Empty = install setting (or busybox).',
     gpuRequestResource: 'Request cards as',
     gpuRequestResourceHint: 'The resource name engine pods request their cards by, where it is not the one the nodes are counted by (GPU / NPU resource): a device plugin with its own scheduler hands cards out under its own name, e.g. volcano.sh/Ascend910B4-1. Empty = the GPU / NPU resource.',
     schedulerName: 'Scheduler',

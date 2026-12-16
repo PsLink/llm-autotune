@@ -832,6 +832,30 @@ def test_unknown_cards_and_dev_tags_are_flagged_not_guessed():
     assert pinned.errors == []
 
 
+def test_digest_only_and_non_sha256_recipes_fail_catalog_export_cleanly():
+    from app.control.recipe.legacy import from_fields
+
+    sha256 = "sha256:" + "c" * 64
+    sha512 = "sha512:" + "d" * 128
+    digest_only = from_fields(
+        engine="sglang",
+        image=f"registry.example.com/team/sglang@{sha256}",
+        served_model_name="qwen",
+        engine_args={"tp": 2},
+    )
+    out = build_catalog_entry([VariantSource(_config(), recipe=digest_only)], _opts())
+    assert any("has no tag" in err for err in out.errors)
+
+    bad_digest = from_fields(
+        engine="sglang",
+        image=f"registry.example.com/team/sglang:v1@{sha512}",
+        served_model_name="qwen",
+        engine_args={"tp": 2},
+    )
+    out2 = build_catalog_entry([VariantSource(_config(), recipe=bad_digest)], _opts())
+    assert any("only sha256 image digests" in err for err in out2.errors)
+
+
 def test_speculative_and_quantized_configs_are_described_and_tagged():
     cfg = _config(
         engine_args={
