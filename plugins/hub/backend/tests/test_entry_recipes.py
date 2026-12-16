@@ -314,3 +314,22 @@ async def test_an_ascend_script_recipe_enters_as_written(stack):  # noqa: F811
     assert entry["engine"] == "vllm", "vLLM over two nodes: the chart's LWS spreads it"
 
 
+async def test_digest_only_override_and_recipe_capacity_on_resubmit(stack):  # noqa: F811
+    http, _, user = stack
+    await _open_track(http, allow_custom_image=True, images=[])
+    image = "local:5000/repo/app@sha256:" + "a" * 64
+    result = await http.post(BASE, headers=user, json={
+        "name": "digest", "recipe_text": _variant(), "image": image,
+    })
+    assert result.status_code == 201, result.text
+    entry = result.json()
+    assert entry["image"] == image
+    url = f"/api/baseline-hub/submissions/{entry['id']}/resubmit"
+    again = await http.post(url, headers=user, json={})
+    assert again.json()["image"] == image
+    wide = await http.post(url, headers=user, json={
+        "recipe_text": _variant(16, extraArgs=["--tp-size=16"]),
+    })
+    assert wide.status_code == 422 and "claim 16 cards" in wide.json()["detail"]
+
+

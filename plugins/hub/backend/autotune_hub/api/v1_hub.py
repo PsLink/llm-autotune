@@ -110,6 +110,7 @@ def _track(track: BaselineTrack, entries: int) -> dict[str, Any]:
         "slug": track.slug,
         "title": track.name,
         "status": track.status,
+        "allow_custom_image": track.allow_custom_image,
         "target": {
             # A track is its target until targets are the platform's (P3).
             "id": f"track:{track.slug}",
